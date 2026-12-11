@@ -25,3 +25,7 @@ class BGEM3Embedder:
                 vec = [x / norm for x in vec]
             out.append(vec)
         return out
+
+    def encode_query(self, query, normalize_embeddings=True, **kwargs):
+        vecs = self.encode(query, normalize_embeddings=normalize_embeddings, **kwargs)
+        return vecs[0] if vecs else []
