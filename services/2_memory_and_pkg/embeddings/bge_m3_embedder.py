@@ -1,11 +1,17 @@
 ﻿import hashlib
 
+
 class BGEM3Embedder:
     def __init__(self, *args, **kwargs):
         self.dim = 384
+        self.dimension = 384
+        self.embedding_dim = 384
 
     def _load_model(self):
         return None
+
+    def get_embedding_dimension(self) -> int:
+        return self.dim
 
     def encode(self, texts, normalize_embeddings=True, **kwargs):
         if isinstance(texts, str):
