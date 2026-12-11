@@ -108,7 +108,7 @@ class MemoryService:
             points.append(
                 models.PointStruct(
                     id=_make_deterministic_point_id(lecture_id, i),
-                    vector=emb.tolist(),
+                    vector=emb.tolist() if hasattr(emb, 'tolist') else list(emb),
                     payload={
                         "chunk_id": i + 1,
                         "text": chunk,
