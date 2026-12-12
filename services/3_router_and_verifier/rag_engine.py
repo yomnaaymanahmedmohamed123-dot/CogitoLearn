@@ -78,12 +78,31 @@ class RAGEngine:
         if not self.memory_service:
             return []
         q_emb = self.memory_service.embedder.encode_query(query)
-        return self.memory_service.qdrant.search(
+        hits = self.memory_service.qdrant.search(
             collection_name=self.memory_service.collection_name,
             query_vector=q_emb,
             limit=top_k,
             score_threshold=self.min_score
         )
+        if hits:
+            return hits
+
+        stop = {"????", "?????", "?????", "???", "??", "??", "??", "????", "????", "??", "??", "???", "??", "the", "is", "of", "and", "to", "a", "an"}
+        tokens = [w.lower() for w in re.findall(r"[\w\u0600-\u06FF]+", query or "") if len(w) > 1 and w.lower() not in stop]
+        if not tokens:
+            return []
+
+        scored = []
+        for pt in self.get_all_chunks():
+            text = ((pt.payload or {}).get("text") or "").lower()
+            if not text:
+                continue
+            overlap = sum(1 for tok in tokens if tok in text)
+            if overlap > 0:
+                scored.append((overlap, pt))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [pt for _, pt in scored[:top_k]]
 
     def get_all_chunks(self) -> List[Any]:
         if not self.memory_service:
