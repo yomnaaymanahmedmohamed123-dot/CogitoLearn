@@ -1,0 +1,226 @@
+{
+  "celebrate": {
+    "schema_version": "1.0",
+    "directive_id": "bb1b181972c149259725ce57fb908c59",
+    "intent": "CELEBRATE_MASTERY",
+    "text": "إجابة صحيحة، أتقنت فكرة الانتباه.",
+    "emotion": "celebratory",
+    "emotion_intensity": 0.9,
+    "gesture": "celebrate",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [
+      "span-1",
+      "span-2"
+    ],
+    "next_action": "continue",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "correct_misconception": {
+    "schema_version": "1.0",
+    "directive_id": "78aeac0a4f43454296dbe26b324b024a",
+    "intent": "CORRECT_MISCONCEPTION",
+    "text": "ليست الإجابة الصحيحة، دعنا نراجع الدليل معًا. الانتباه لا يقلل حجم المفردات، بل يربط الكلمات ببعضها.",
+    "emotion": "concerned",
+    "emotion_intensity": 0.6,
+    "gesture": "point_to_evidence",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "highlight_span",
+      "span_id": "span-1",
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "الدليل من المحاضرة"
+    },
+    "grounding_span_ids": [
+      "span-1",
+      "span-2"
+    ],
+    "next_action": "retry",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "wrong_no_evidence": {
+    "schema_version": "1.0",
+    "directive_id": "5d08997856254ecda6f53416c5dfe079",
+    "intent": "ENCOURAGE",
+    "text": "حاول مرة أخرى، ركّز على كلمات السؤال.",
+    "emotion": "warm",
+    "emotion_intensity": 0.6,
+    "gesture": "open_palm",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [],
+    "next_action": "retry",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "explain": {
+    "schema_version": "1.0",
+    "directive_id": "d900f56eb73c46ec856f58f951705d3c",
+    "intent": "EXPLAIN",
+    "text": "الانتباه الذاتي يربط كل كلمة ببقية الكلمات في الجملة.",
+    "emotion": "warm",
+    "emotion_intensity": 0.5,
+    "gesture": "point_to_evidence",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "highlight_span",
+      "span_id": "span-7",
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "موضع الدليل"
+    },
+    "grounding_span_ids": [
+      "span-7"
+    ],
+    "next_action": "listen",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "abstain": {
+    "schema_version": "1.0",
+    "directive_id": "214b9acaee0b4d3586a09e2da8c3489c",
+    "intent": "ABSTAIN",
+    "text": "لا أجد في مواد المحاضرة دليلًا كافيًا للإجابة عن هذا السؤال بثقة، جرّب صياغته بشكل آخر.",
+    "emotion": "calm",
+    "emotion_intensity": 0.4,
+    "gesture": "think",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [],
+    "next_action": "none",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "due_reviews": {
+    "schema_version": "1.0",
+    "directive_id": "3b19d942f3fd4bdebbee69af1811734d",
+    "intent": "REVIEW_REMINDER",
+    "text": "لديك 3 مراجعة مستحقة اليوم، لنبدأ بها قبل أن يضعف تذكّرك لها.",
+    "emotion": "curious",
+    "emotion_intensity": 0.6,
+    "gesture": "open_palm",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "show_progress",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "المراجعات المستحقة"
+    },
+    "grounding_span_ids": [],
+    "next_action": "review",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  }
+}

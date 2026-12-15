@@ -1,6 +1,5 @@
 """
 Bloom-Taxonomy Multiple Choice Question (MCQ) Generator.
-========================================================
 Generates curriculum-grounded assessment items mapped across Bloom's Taxonomy
 levels (Remember, Understand, Apply, Analyze, Evaluate) with Diagnostic Distractor
 Mapping linking incorrect options to specific cognitive misconceptions.
@@ -8,6 +7,8 @@ Mapping linking incorrect options to specific cognitive misconceptions.
 
 import json
 import logging
+import os
+import re
 import uuid
 from typing import List, Dict, Optional
 
@@ -27,6 +28,18 @@ from common.contracts import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _loads_lenient(text: str):
+    """Parse model JSON, tolerating raw control chars and invalid escapes."""
+    text = re.sub(r"[\x00-\x1f]", " ", text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # Gemini sometimes emits Windows paths or LaTeX-ish backslashes that are
+        # not valid JSON escapes; double them and try once more.
+        fixed = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', text)
+        return json.loads(fixed)
 
 
 class MCQGenerator:
@@ -155,6 +168,7 @@ Do not include any markdown fences or preamble, output ONLY the raw JSON.
             lines = text.split("\n")
             text = "\n".join(lines[1:-1])
 
+        data = _loads_lenient(text)
         try:
             data = json.loads(text)
         except json.JSONDecodeError:

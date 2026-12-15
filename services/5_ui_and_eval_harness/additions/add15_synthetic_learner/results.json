@@ -1,0 +1,129 @@
+{
+  "config": {
+    "n_learners": 200,
+    "concept_ids": [
+      "concept_a",
+      "concept_b",
+      "concept_c"
+    ],
+    "n_sessions": 6,
+    "opportunities_per_session": 5,
+    "seed": 42,
+    "p_l0_range": [
+      0.05,
+      0.3
+    ],
+    "p_transit_range": [
+      0.05,
+      0.3
+    ],
+    "p_guess_range": [
+      0.1,
+      0.3
+    ],
+    "p_slip_range": [
+      0.05,
+      0.2
+    ],
+    "p_forget": 0.05,
+    "estimator_params": {
+      "p_l0": 0.15,
+      "p_transit": 0.15,
+      "p_guess": 0.2,
+      "p_slip": 0.1,
+      "p_forget": 0.0
+    },
+    "oracle_estimator": false
+  },
+  "metrics": {
+    "n_opportunities": 18000,
+    "accuracy_observed": 0.7293,
+    "true_learned_rate_after": 0.8177,
+    "mae": 0.1173,
+    "rmse": 0.2587,
+    "brier": 0.0669,
+    "bias_mean_est_minus_true": 0.0131,
+    "classify_acc_at_0.5": 0.9119,
+    "auc": 0.9431,
+    "learner_concept_pairs": 600,
+    "final_true_learned_rate": 0.945,
+    "final_est_mastered_rate_at_0.95": 0.9267,
+    "ever_est_mastered_rate": 0.9717,
+    "mean_opportunities_to_est_mastery": 8.06,
+    "final_mastery_precision": 0.9874
+  },
+  "per_session": [
+    {
+      "session": 1,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.476,
+      "true_learned_rate_after": 0.513,
+      "mae": 0.304,
+      "rmse": 0.3961,
+      "brier": 0.1569,
+      "bias_mean_est_minus_true": -0.0354,
+      "classify_acc_at_0.5": 0.7813,
+      "auc": 0.8417
+    },
+    {
+      "session": 2,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.698,
+      "true_learned_rate_after": 0.774,
+      "mae": 0.1399,
+      "rmse": 0.2641,
+      "brier": 0.0697,
+      "bias_mean_est_minus_true": 0.0067,
+      "classify_acc_at_0.5": 0.903,
+      "auc": 0.9521
+    },
+    {
+      "session": 3,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.7663,
+      "true_learned_rate_after": 0.8623,
+      "mae": 0.0889,
+      "rmse": 0.2293,
+      "brier": 0.0526,
+      "bias_mean_est_minus_true": 0.0199,
+      "classify_acc_at_0.5": 0.9307,
+      "auc": 0.9511
+    },
+    {
+      "session": 4,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.8047,
+      "true_learned_rate_after": 0.912,
+      "mae": 0.0612,
+      "rmse": 0.2005,
+      "brier": 0.0402,
+      "bias_mean_est_minus_true": 0.0195,
+      "classify_acc_at_0.5": 0.953,
+      "auc": 0.9442
+    },
+    {
+      "session": 5,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.818,
+      "true_learned_rate_after": 0.9257,
+      "mae": 0.0505,
+      "rmse": 0.1899,
+      "brier": 0.0361,
+      "bias_mean_est_minus_true": 0.0279,
+      "classify_acc_at_0.5": 0.9577,
+      "auc": 0.9478
+    },
+    {
+      "session": 6,
+      "n_opportunities": 3000,
+      "accuracy_observed": 0.813,
+      "true_learned_rate_after": 0.9193,
+      "mae": 0.0593,
+      "rmse": 0.2147,
+      "brier": 0.0461,
+      "bias_mean_est_minus_true": 0.0397,
+      "classify_acc_at_0.5": 0.946,
+      "auc": 0.9438
+    }
+  ]
+}

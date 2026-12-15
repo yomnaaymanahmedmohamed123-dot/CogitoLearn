@@ -66,24 +66,81 @@ class RAGEngine:
     - Fact-checking Verification
     - Map-Reduce Full Lecture Summarization
     """
-    def __init__(self, memory_service=None, llm: Optional[GeminiOrchestrator] = None, min_score: float = 0.40):
+    def __init__(self, memory_service=None, llm: Optional[GeminiOrchestrator] = None, min_score: float = 0.40, lexical_min_score: float = 0.05):
         self.memory_service = memory_service
+        # 0.40 is calibrated for BGE-M3/Gemini vectors. The offline lexical
+        # embedder scores by shared tokens, which is far lower for a short query
+        # against a 100-word chunk, so it needs its own threshold.
+        self.lexical_min_score = lexical_min_score
         self.llm = llm or GeminiOrchestrator()
         self.router = AdaptiveRouter(self.llm)
         self.decomposer = QueryDecomposer()
         self.verifier = NLIVerifier(self.llm)
         self.min_score = min_score
 
-    def retrieve(self, query: str, top_k: int = 3) -> List[Any]:
+    def score_threshold(self) -> float:
+        embedder = getattr(self.memory_service, "embedder", None)
+        backend = getattr(embedder, "backend", "semantic") if embedder is not None else "semantic"
+        return self.min_score if backend in ("gemini", "semantic") else self.lexical_min_score
+
+    @staticmethod
+    def _scope(lecture_id: Optional[str]) -> Optional[str]:
+        """Resolve the lecture a question is scoped to.
+
+        "default" (and an empty value) means the caller did not pick a lecture,
+        so the search runs over the whole index exactly as before.
+        """
+        if not lecture_id or lecture_id == "default":
+            return None
+        return lecture_id
+
+    def _lecture_filter(self, lecture_id: Optional[str]) -> Any:
+        scope = self._scope(lecture_id)
+        if scope is None or not self.memory_service:
+            return None
+        builder = getattr(self.memory_service.qdrant, "lecture_filter", None)
+        if callable(builder):
+            return builder(scope)
+        from qdrant_client.http import models as qdrant_models
+
+        return qdrant_models.Filter(
+            must=[
+                qdrant_models.FieldCondition(
+                    key="lecture_id", match=qdrant_models.MatchValue(value=scope)
+                )
+            ]
+        )
+
+    def _in_scope(self, points: List[Any], lecture_id: Optional[str]) -> List[Any]:
+        """Keep only points that belong to the requested lecture.
+
+        The store filter already does this; the check here keeps a store that
+        ignores the filter from mixing another lecture's evidence into an answer.
+        """
+        scope = self._scope(lecture_id)
+        if scope is None:
+            return points
+        return [
+            p for p in points
+            if (getattr(p, "payload", {}) or {}).get("lecture_id") in (scope, None)
+        ]
+
+    def retrieve(self, query: str, top_k: int = 3, lecture_id: Optional[str] = None) -> List[Any]:
         if not self.memory_service:
             return []
         q_emb = self.memory_service.embedder.encode_query(query)
+        query_filter = self._lecture_filter(lecture_id)
+        search_kwargs: Dict[str, Any] = {}
+        if query_filter is not None:
+            search_kwargs["query_filter"] = query_filter
         hits = self.memory_service.qdrant.search(
             collection_name=self.memory_service.collection_name,
             query_vector=q_emb,
             limit=top_k,
-            score_threshold=self.min_score
+            score_threshold=self.score_threshold(),
+            **search_kwargs
         )
+        return self._in_scope(list(points), lecture_id)
         if hits:
             return hits
 
@@ -112,8 +169,8 @@ class RAGEngine:
     def build_context(self, points: List[Any]) -> str:
         return "\n\n".join(f"[Chunk {p.payload.get('chunk_id')}]\n{p.payload.get('text')}" for p in points)
 
-    def summarize_all_lecture(self, question: str, batch_chars: int = 4500) -> str:
-        points = self.get_all_chunks()
+    def summarize_all_lecture(self, question: str, batch_chars: int = 4500, lecture_id: Optional[str] = None) -> str:
+        points = self._in_scope(self.get_all_chunks(), lecture_id)
         texts = []
         for i, p in enumerate(points):
             words = p.payload.get("text", "").split()
@@ -131,8 +188,8 @@ class RAGEngine:
         partials = [self.llm.call_llm(PART_PROMPT.format(content=b), max_tokens=350) for b in batches]
         return self.llm.call_llm(FINAL_PROMPT.format(question=question, partials="\n\n".join(partials)), max_tokens=900)
 
-    def answer_question(self, question: str, strict: bool = False) -> Tuple[Optional[str], List[Any]]:
-        points = self.retrieve(question, top_k=3)
+    def answer_question(self, question: str, strict: bool = False, lecture_id: Optional[str] = None) -> Tuple[Optional[str], List[Any]]:
+        points = self.retrieve(question, top_k=3, lecture_id=lecture_id)
         if not points:
             return None, []
         context = self.build_context(points)
@@ -141,35 +198,80 @@ class RAGEngine:
         answer = self.llm.call_llm(prompt)
         return answer, points
 
-    def summarize(self, question: str, route: str, topic: str = "") -> Tuple[Optional[str], List[Any]]:
+    def summarize(self, question: str, route: str, topic: str = "", lecture_id: Optional[str] = None) -> Tuple[Optional[str], List[Any]]:
         if route == "summarize_all":
-            return self.summarize_all_lecture(question), []
-        points = self.retrieve(topic or question, top_k=6)
+            return self.summarize_all_lecture(question, lecture_id=lecture_id), []
+        points = self.retrieve(topic or question, top_k=6, lecture_id=lecture_id)
         if not points:
             return None, []
         context = self.build_context(points)
         answer = self.llm.call_llm(SUMMARY_PROMPT.format(question=question, context=context), max_tokens=900)
         return answer, points
 
-    def ask(self, question: str, verbose: bool = True) -> Dict[str, Any]:
+    @staticmethod
+    def _source_details(points: List[Any]) -> List[Dict[str, Any]]:
+        """Identify every chunk an answer rests on: which lecture, which chunk,
+        how well it scored, and the opening words of its text."""
+        details: List[Dict[str, Any]] = []
+        for p in points:
+            payload = getattr(p, "payload", {}) or {}
+            text = payload.get("text", "") or ""
+            score = getattr(p, "score", None)
+            details.append(
+                {
+                    "lecture_id": payload.get("lecture_id"),
+                    "chunk_id": payload.get("chunk_id"),
+                    "score": round(float(score), 4) if score is not None else None,
+                    "snippet": text[:180] + ("..." if len(text) > 180 else ""),
+                }
+            )
+        return details
+
+    def ask(self, question: str, verbose: bool = True, lecture_id: Optional[str] = None) -> Dict[str, Any]:
         route_info = self.router.route_query(question)
         route = route_info["route"]
 
         if route == "out_of_scope":
-            return {"route": route, "answer": OUT_OF_SCOPE, "verified": None, "sources": []}
+            return {
+                "route": route,
+                "answer": OUT_OF_SCOPE,
+                "verified": None,
+                "sources": [],
+                "source_details": [],
+                "abstained": True,
+                "abstain_reason": "out_of_scope",
+            }
 
         if route == "summarize_all":
-            answer, _ = self.summarize(question, route)
-            return {"route": route, "answer": answer, "verified": "skipped (full lecture)", "sources": ["all"]}
+            answer, points = self.summarize(question, route, lecture_id=lecture_id)
+            return {
+                "route": route,
+                "answer": answer,
+                "verified": "skipped (full lecture)",
+                "sources": ["all"],
+                "source_details": self._source_details(points),
+                "abstained": False,
+                "abstain_reason": None,
+            }
 
         for attempt in range(2):
             if route == "qa":
-                answer, points = self.answer_question(question, strict=(attempt == 1))
+                answer, points = self.answer_question(question, strict=(attempt == 1), lecture_id=lecture_id)
             else:
-                answer, points = self.summarize(question, route, route_info.get("topic", ""))
+                answer, points = self.summarize(
+                    question, route, route_info.get("topic", ""), lecture_id=lecture_id
+                )
 
             if answer is None or "not available in the lecture" in answer.lower():
-                return {"route": route, "answer": NOT_AVAILABLE, "verified": None, "sources": []}
+                return {
+                    "route": route,
+                    "answer": NOT_AVAILABLE,
+                    "verified": None,
+                    "sources": [],
+                    "source_details": [],
+                    "abstained": True,
+                    "abstain_reason": "no_evidence",
+                }
 
             context = self.build_context(points)
             check = self.verifier.verify(question, answer, context)
@@ -180,7 +282,26 @@ class RAGEngine:
                     "answer": answer,
                     "verified": True,
                     "score": check.get("score"),
-                    "sources": sources
+                    "sources": sources,
+                    "source_details": self._source_details(points),
+                    "abstained": False,
+                    "abstain_reason": None,
                 }
 
-        return {"route": route, "answer": NOT_AVAILABLE, "verified": False, "sources": []}
+        return {
+            "route": route,
+            "answer": NOT_AVAILABLE,
+            "verified": False,
+            "sources": [],
+            "source_details": [],
+            "abstained": True,
+            "abstain_reason": "not_grounded",
+        }
+
+    def answer_query(self, question: str, lecture_id: str = "default") -> Dict[str, Any]:
+        """Answer a student question, optionally scoped to one lecture.
+
+        This is the entry point the API gateway calls; it keeps the lecture the
+        question is about all the way down to retrieval.
+        """
+        return self.ask(question, lecture_id=lecture_id)

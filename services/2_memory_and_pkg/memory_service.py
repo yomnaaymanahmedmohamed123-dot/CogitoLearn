@@ -28,7 +28,7 @@ class MemoryService:
     """
     def __init__(
         self,
-        collection_name: str = "academic_lectures_bge_m3_1024",
+        collection_name: str = "academic_lectures_384",
         qdrant_url: Optional[str] = None,
         qdrant_api_key: Optional[str] = None
     ):

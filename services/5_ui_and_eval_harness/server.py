@@ -12,6 +12,7 @@ for path in (BASE_DIR, ROOT_DIR):
 from api_routes.ingestion_router import router as ingestion_router
 from api_routes.rag_router import router as rag_router
 from api_routes.pedagogy_router import router as pedagogy_router
+from api_routes.avatar_router import router as avatar_router
 
 app = FastAPI(
     title="CogitoLearn API Gateway",
@@ -29,10 +30,33 @@ app.add_middleware(
 app.include_router(ingestion_router)
 app.include_router(rag_router)
 app.include_router(pedagogy_router)
+app.include_router(avatar_router)
+
+
+@app.get("/services", tags=["System"])
+def services_status():
+    """Every service the gateway is wired to, and what each one can currently do."""
+    from api_routes.services_registry import services_status as _status
+
+    return _status()
 
 
 @app.get("/health", tags=["System"])
 def health_check():
+    from api_routes.services_registry import rag_engine
+
+    provider = getattr(rag_engine.llm, "provider", None)
+    reason = getattr(rag_engine.llm, "disabled_reason", None)
+    body = {
+        "status": "ok",
+        "service": "cogitolearn-gateway",
+        "llm_mode": provider() if callable(provider) else "unknown",
+    }
+    if callable(reason) and reason():
+        # the configured key was rejected at runtime: say so instead of
+        # reporting a healthy generation mode that no longer works
+        body["llm_note"] = "provider credential rejected; answering offline"
+    return body
     return {"status": "ok", "service": "cogitolearn-gateway"}
 
 from fastapi import Body

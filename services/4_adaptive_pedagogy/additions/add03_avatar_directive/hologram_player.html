@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CogitoLearn — مساعد عام (هولوغرام)</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#eee;font-family:system-ui,Tahoma,Arial,sans-serif}
+#bar{padding:12px;text-align:center}button{margin:4px;padding:10px 14px;border:0;border-radius:10px;background:#1a7fd0;color:#fff;font-size:15px;cursor:pointer}
+button.alt{background:#333}
+/* Square stage that also fits the viewport height with the control bar
+   visible (landscape tablet); in presenting mode it fills the screen so
+   the pyramid centre is the screen centre. */
+#stage{position:relative;width:min(92vmin,640px,calc(100dvh - 310px));height:min(92vmin,640px,calc(100dvh - 310px));margin:0 auto;background:#000}
+body.presenting #stage{width:min(98vmin,100dvh);height:min(98vmin,100dvh)}
+.view{position:absolute;width:38%;height:38%;display:flex;align-items:center;justify-content:center}
+.view svg{width:100%;height:100%}
+/* Pepper's-ghost geometry: every view's head points INWARD, toward the
+   pyramid centre, so each reflected face stands upright for the viewer on
+   that side. South (bottom) viewer -> upright 0deg; north (top) -> 180deg;
+   west (left) -> 90deg; east (right) -> 270deg. */
+#v0{bottom:0;left:31%}#v180{top:0;left:31%;transform:rotate(180deg)}
+#v90{left:0;top:31%;transform:rotate(90deg)}#v270{right:0;top:31%;transform:rotate(270deg)}
+#cue{text-align:center;color:#6cf;min-height:24px;padding:6px}
+#status{text-align:center;color:#fc6;min-height:20px;padding:2px;font-size:14px}
+label{font-size:14px;margin:4px}
+#text{text-align:center;font-size:19px;line-height:1.9;padding:8px 16px;max-width:720px;margin:0 auto}
+@keyframes nod{0%,100%{transform:translateY(0)}50%{transform:translateY(6px)}}
+@keyframes celeb{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-10px) scale(1.05)}}
+.g-nod svg{animation:nod .7s ease-in-out 3}.g-celebrate svg{animation:celeb .6s ease-in-out 4}
+.g-point_to_evidence svg{transform:rotate(-4deg)}.g-think svg{transform:rotate(4deg);opacity:.85}
+@keyframes sway{0%,100%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.02)}}
+.g-open_palm svg{animation:sway 1.2s ease-in-out 3}.g-idle svg{animation:breathe 3s ease-in-out infinite}
+</style></head><body>
+<div id="bar"><strong>مساعد CogitoLearn العام</strong> — ضع هرم Pepper's Ghost في منتصف الشاشة<br>
+<span id="btns"></span><br><button class="alt" id="speakBtn">نطق النص (TTS)</button>
+<button class="alt" id="seqBtn">تشغيل الكل بالتسلسل</button>
+<label><input type="checkbox" id="autoSpeak"> نطق تلقائي عند الاختيار</label>
+<label>تحميل توجيهات JSON من الجسر <input type="file" id="fileIn" accept=".json,application/json"></label>
+<button class="alt" id="fsBtn">ملء الشاشة</button>
+<button class="alt" id="hideBtn">إخفاء الأزرار للعرض (H أو نقر مزدوج للرجوع)</button></div>
+<div id="stage" title="نقر مزدوج لإظهار/إخفاء عناصر التحكم"><div class="view" id="v0"></div><div class="view" id="v90"></div>
+<div class="view" id="v180"></div><div class="view" id="v270"></div></div>
+<div id="cue"></div><div id="text"></div><div id="status"></div>
+<script>
+"use strict";
+// Generic tutor face (SVG) — no real person's image/voice. Mouth/eyes vary by emotion.
+const FACES={neutral:["M35 62 Q50 66 65 62","#9fd8ff"],warm:["M35 60 Q50 72 65 60","#ffd28f"],
+encouraging:["M33 58 Q50 74 67 58","#a7f3b0"],curious:["M38 63 Q52 60 64 64","#c9b8ff"],
+concerned:["M35 68 Q50 58 65 68","#ffb3a7"],celebratory:["M32 56 Q50 78 68 56","#ffe27a"],
+calm:["M36 62 Q50 67 64 62","#bfe3ff"]};
+function face(emotion,intensity){const f=FACES[emotion]||FACES.neutral;
+const k=Math.min(1,Math.max(0,typeof intensity==="number"?intensity:0.5));
+// Pure-black fill: dark parts stay transparent in the pyramid reflection.
+return `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="#000000" stroke="${f[1]}" stroke-width="${(2+2*k).toFixed(1)}"/>
+<circle cx="36" cy="42" r="${(3+2*k).toFixed(1)}" fill="${f[1]}"/><circle cx="64" cy="42" r="${(3+2*k).toFixed(1)}" fill="${f[1]}"/>
+<path d="${f[0]}" fill="none" stroke="${f[1]}" stroke-width="${(3+2*k).toFixed(1)}" stroke-linecap="round"/></svg>`;}
+const PAYLOADS={
+  "celebrate": {
+    "schema_version": "1.0",
+    "directive_id": "bb1b181972c149259725ce57fb908c59",
+    "intent": "CELEBRATE_MASTERY",
+    "text": "إجابة صحيحة، أتقنت فكرة الانتباه.",
+    "emotion": "celebratory",
+    "emotion_intensity": 0.9,
+    "gesture": "celebrate",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [
+      "span-1",
+      "span-2"
+    ],
+    "next_action": "continue",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "correct_misconception": {
+    "schema_version": "1.0",
+    "directive_id": "78aeac0a4f43454296dbe26b324b024a",
+    "intent": "CORRECT_MISCONCEPTION",
+    "text": "ليست الإجابة الصحيحة، دعنا نراجع الدليل معًا. الانتباه لا يقلل حجم المفردات، بل يربط الكلمات ببعضها.",
+    "emotion": "concerned",
+    "emotion_intensity": 0.6,
+    "gesture": "point_to_evidence",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "highlight_span",
+      "span_id": "span-1",
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "الدليل من المحاضرة"
+    },
+    "grounding_span_ids": [
+      "span-1",
+      "span-2"
+    ],
+    "next_action": "retry",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "wrong_no_evidence": {
+    "schema_version": "1.0",
+    "directive_id": "5d08997856254ecda6f53416c5dfe079",
+    "intent": "ENCOURAGE",
+    "text": "حاول مرة أخرى، ركّز على كلمات السؤال.",
+    "emotion": "warm",
+    "emotion_intensity": 0.6,
+    "gesture": "open_palm",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [],
+    "next_action": "retry",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "explain": {
+    "schema_version": "1.0",
+    "directive_id": "d900f56eb73c46ec856f58f951705d3c",
+    "intent": "EXPLAIN",
+    "text": "الانتباه الذاتي يربط كل كلمة ببقية الكلمات في الجملة.",
+    "emotion": "warm",
+    "emotion_intensity": 0.5,
+    "gesture": "point_to_evidence",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "highlight_span",
+      "span_id": "span-7",
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "موضع الدليل"
+    },
+    "grounding_span_ids": [
+      "span-7"
+    ],
+    "next_action": "listen",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "abstain": {
+    "schema_version": "1.0",
+    "directive_id": "214b9acaee0b4d3586a09e2da8c3489c",
+    "intent": "ABSTAIN",
+    "text": "لا أجد في مواد المحاضرة دليلًا كافيًا للإجابة عن هذا السؤال بثقة، جرّب صياغته بشكل آخر.",
+    "emotion": "calm",
+    "emotion_intensity": 0.4,
+    "gesture": "think",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "none",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": null
+    },
+    "grounding_span_ids": [],
+    "next_action": "none",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  },
+  "due_reviews": {
+    "schema_version": "1.0",
+    "directive_id": "3b19d942f3fd4bdebbee69af1811734d",
+    "intent": "REVIEW_REMINDER",
+    "text": "لديك 3 مراجعة مستحقة اليوم، لنبدأ بها قبل أن يضعف تذكّرك لها.",
+    "emotion": "curious",
+    "emotion_intensity": 0.6,
+    "gesture": "open_palm",
+    "tts": {
+      "language": "ar-EG",
+      "rate": 1.0,
+      "pause_after_ms": 400
+    },
+    "visual": {
+      "kind": "show_progress",
+      "span_id": null,
+      "lecture_id": null,
+      "page_no": null,
+      "bbox": null,
+      "start_ms": null,
+      "end_ms": null,
+      "label_ar": "المراجعات المستحقة"
+    },
+    "grounding_span_ids": [],
+    "next_action": "review",
+    "pyramid": {
+      "background": "#000000",
+      "views": 4,
+      "rotations_deg": [
+        0,
+        90,
+        180,
+        270
+      ]
+    }
+  }
+};
+const GESTURES=["idle","nod","point_to_evidence","open_palm","think","celebrate"];
+let current=null,queue=Object.values(PAYLOADS),playing=false;
+const $=id=>document.getElementById(id);
+function setStatus(s){$("status").textContent=s||"";}
+// Accept one to_hologram_payload() dict, a list of them, or a
+// {name: payload} map (demo_directives.json shape). Fill safe defaults so a
+// partial payload from the bridge can never break rendering.
+function normalise(p){
+ if(!p||typeof p!=="object"||typeof p.text!=="string"||!p.text.trim())return null;
+ const t=p.tts||{},c=p.visual||{};
+ return {intent:p.intent||"DIRECTIVE",text:p.text,
+  emotion:FACES[p.emotion]?p.emotion:"neutral",
+  emotion_intensity:typeof p.emotion_intensity==="number"?p.emotion_intensity:0.5,
+  gesture:GESTURES.includes(p.gesture)?p.gesture:"idle",
+  tts:{language:t.language||"ar-EG",rate:t.rate||1,
+       pause_after_ms:typeof t.pause_after_ms==="number"?t.pause_after_ms:400},
+  visual:{kind:c.kind||"none",span_id:c.span_id||null,lecture_id:c.lecture_id||null,
+   page_no:c.page_no||null,bbox:c.bbox||null,start_ms:c.start_ms??null,
+   end_ms:c.end_ms??null,label_ar:c.label_ar||null}};}
+function cueText(c){
+ if(c.kind==="none")return "";
+ let s=(c.kind==="highlight_span"?"الدليل: ":"مؤشر بصري: ")+(c.label_ar||c.kind);
+ if(c.span_id)s+=" ["+c.span_id+"]";
+ if(c.lecture_id)s+=" محاضرة "+c.lecture_id;
+ if(c.page_no)s+=" صفحة "+c.page_no;
+ if(c.bbox)s+=" موضع ("+[c.bbox.x0,c.bbox.y0,c.bbox.x1,c.bbox.y1]
+   .map(v=>Math.round(v*100)+"%").join("، ")+")";
+ if(c.start_ms!=null&&c.end_ms!=null)
+   s+=" من "+(c.start_ms/1000)+" إلى "+(c.end_ms/1000)+" ثانية";
+ return s;}
+function render(raw){const p=normalise(raw);if(!p){setStatus("توجيه غير صالح: لا يوجد نص منطوق.");return null;}
+ current=p;
+ document.querySelectorAll(".view").forEach(v=>{
+  v.innerHTML=face(p.emotion,p.emotion_intensity);
+  v.className="view g-"+p.gesture;});
+ $("text").textContent=p.text;
+ $("cue").textContent=cueText(p.visual);
+ return p;}
+// Arabic voice first: exact locale (ar-EG), then any ar-*, else the browser
+// default with a visible warning (an English voice reading Arabic is the
+// classic silent failure on tablets).
+function pickVoice(lang){
+ if(!("speechSynthesis" in window))return null;
+ const vs=speechSynthesis.getVoices();
+ return vs.find(v=>v.lang&&v.lang.toLowerCase()===lang.toLowerCase())
+     || vs.find(v=>v.lang&&v.lang.toLowerCase().startsWith("ar"))||null;}
+function speak(p){return new Promise(done=>{
+ if(!("speechSynthesis" in window)){
+  setStatus("النطق (TTS) غير متاح في هذا المتصفح؛ النص معروض أسفل الهرم.");done();return;}
+ const u=new SpeechSynthesisUtterance(p.text);
+ u.lang=p.tts.language;u.rate=p.tts.rate;
+ const voice=pickVoice(p.tts.language);
+ if(voice){try{u.voice=voice;}catch(e){/* keep browser default voice */}
+  setStatus("");}
+ else setStatus("تنبيه: لا يوجد صوت عربي مثبت على الجهاز؛ سيُستخدم الصوت الافتراضي. ثبّت صوتًا عربيًا من إعدادات الجهاز.");
+ u.onend=()=>done();u.onerror=()=>done();
+ speechSynthesis.speak(u);});}
+async function playSequence(list){
+ if(playing){playing=false;if("speechSynthesis" in window)speechSynthesis.cancel();return;}
+ playing=true;$("seqBtn").textContent="إيقاف التسلسل";
+ try{
+  for(const raw of list){if(!playing)break;
+   const p=render(raw);if(!p)continue;
+   await speak(p);
+   if(playing&&p.tts.pause_after_ms>0)
+    await new Promise(r=>setTimeout(r,p.tts.pause_after_ms));}
+ }finally{playing=false;$("seqBtn").textContent="تشغيل الكل بالتسلسل";}}
+function buildButtons(map){
+ const btns=$("btns");btns.innerHTML="";
+ Object.entries(map).forEach(([k,raw])=>{const p=normalise(raw);if(!p)return;
+  const b=document.createElement("button");b.textContent=p.intent;
+  b.onclick=()=>{const r=render(p);
+   if(r&&$("autoSpeak").checked){if("speechSynthesis" in window)speechSynthesis.cancel();speak(r);}};
+  btns.appendChild(b);});}
+function loadDirectives(data,label){
+ let map=null;
+ if(Array.isArray(data))map=Object.fromEntries(data.map((p,i)=>["d"+i,p]));
+ else if(data&&typeof data.text==="string")map={directive:data};
+ else if(data&&typeof data==="object")map=data;
+ const valid=map?Object.values(map).map(normalise).filter(Boolean):[];
+ if(!valid.length){setStatus("لم تُحمَّل توجيهات صالحة من "+label+".");return;}
+ queue=valid;buildButtons(map);render(valid[0]);
+ setStatus("حُمّلت "+valid.length+" توجيهات من "+label+".");}
+buildButtons(PAYLOADS);
+$("speakBtn").onclick=()=>{if(!current)return;
+ if("speechSynthesis" in window)speechSynthesis.cancel();speak(current);};
+$("seqBtn").onclick=()=>playSequence(queue);
+$("fileIn").onchange=e=>{const f=e.target.files[0];if(!f)return;
+ f.text().then(t=>{try{loadDirectives(JSON.parse(t),f.name);}
+  catch(err){setStatus("ملف JSON غير صالح: "+err.message);}});};
+$("stage").addEventListener("dragover",e=>e.preventDefault());
+$("stage").addEventListener("drop",e=>{e.preventDefault();
+ const f=e.dataTransfer.files[0];if(!f)return;
+ f.text().then(t=>{try{loadDirectives(JSON.parse(t),f.name);}
+  catch(err){setStatus("ملف JSON غير صالح: "+err.message);}});});
+// Live bridge hooks (optional; the player is fully offline without them):
+// 1) postMessage({type:"avatar-directive",payload:{...}}, "*") from a parent page
+// 2) ?src=<url-to-json> fetched once at load (needs network/server)
+window.addEventListener("message",e=>{
+ if(e.data&&e.data.type==="avatar-directive")loadDirectives(e.data.payload,"الجسر الحي");});
+const src=new URLSearchParams(location.search).get("src");
+if(src)fetch(src).then(r=>r.json()).then(d=>loadDirectives(d,src))
+ .catch(err=>setStatus("تعذر جلب التوجيهات من الرابط؛ تعمل التوجيهات المدمجة offline. "+err.message));
+if("speechSynthesis" in window)speechSynthesis.onvoiceschanged=()=>{};
+let chromeVisible=true;
+function toggleChrome(){chromeVisible=!chromeVisible;
+ document.body.classList.toggle("presenting",!chromeVisible);
+ ["bar","text","cue","status"].forEach(id=>$(id).style.display=chromeVisible?"":"none");}
+$("hideBtn").onclick=toggleChrome;
+$("stage").addEventListener("dblclick",toggleChrome);
+document.addEventListener("keydown",e=>{
+ if(e.key.toLowerCase()==="h")toggleChrome();});
+$("fsBtn").onclick=()=>{
+ if(document.fullscreenElement)document.exitFullscreen();
+ else document.documentElement.requestFullscreen().catch(()=>{});};
+render(PAYLOADS.correct_misconception);
+</script></body></html>

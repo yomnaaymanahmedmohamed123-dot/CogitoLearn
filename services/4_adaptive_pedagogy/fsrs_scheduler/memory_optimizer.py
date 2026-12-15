@@ -70,7 +70,15 @@ class FSRSScheduler:
 
         # Calculate days elapsed since previous review if recorded
         days_elapsed = 1.0
-        if state.next_review_due:
+        if getattr(state, "last_review_at", None):
+            try:
+                prev = datetime.fromisoformat(state.last_review_at)
+                if prev.tzinfo is None:
+                    prev = prev.replace(tzinfo=timezone.utc)
+                days_elapsed = max(0.0, (now - prev).total_seconds() / 86400.0)
+            except Exception:
+                days_elapsed = 1.0
+        elif state.next_review_due:
             try:
                 prev_due = datetime.fromisoformat(state.next_review_due)
                 # Approximate days since previous review based on due date
@@ -119,6 +127,7 @@ class FSRSScheduler:
                 "fsrs_stability": round(new_stability, 3),
                 "fsrs_difficulty": round(new_difficulty, 2),
                 "next_review_due": next_due.isoformat(),
+                "last_review_at": now.isoformat(),
             }
         )
 

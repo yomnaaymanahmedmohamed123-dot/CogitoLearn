@@ -154,6 +154,7 @@ class FSRS5Scheduler:
                 "fsrs_stability": round(new_stability, 3),
                 "fsrs_difficulty": round(new_difficulty, 2),
                 "next_review_due": next_due.isoformat(),
+                "last_review_at": now.isoformat(),
             }
         )
 

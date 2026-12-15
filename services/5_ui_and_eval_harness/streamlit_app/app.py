@@ -1,15 +1,45 @@
+import base64
 import json
+import mimetypes
 import os
 import random
 import re
 from pathlib import Path
+
 import requests
 import streamlit as st
-from pdf_viewer_component import render_pdf_evidence
+
 from audio_sync_player import render_audio_sync
+from pdf_viewer_component import render_pdf_evidence
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
 WORKSPACE_FILE = Path(__file__).resolve().parent / ".cogitolearn_workspaces.json"
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
+def find_asset_file(stem_name: str):
+    if not ASSETS_DIR.exists():
+        return None
+    exts = [".png", ".jpeg", ".jpg", ".webp"]
+    for ext in exts:
+        candidate = ASSETS_DIR / f"{stem_name}{ext}"
+        if candidate.exists() and candidate.is_file():
+            return candidate
+    for item in ASSETS_DIR.iterdir():
+        if item.is_file() and item.stem.lower() == stem_name.lower() and item.suffix.lower() in exts:
+            return item
+    return None
+
+
+def get_image_data_uri(stem_name: str):
+    img_path = find_asset_file(stem_name)
+    if not img_path:
+        return None
+    mime_type, _ = mimetypes.guess_type(img_path.name)
+    if not mime_type:
+        mime_type = "image/jpeg" if img_path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+    b64 = base64.b64encode(img_path.read_bytes()).decode("utf-8")
+    return f"data:{mime_type};base64,{b64}"
 
 
 def fix_arabic_encoding(text):
@@ -187,8 +217,62 @@ def _extract_lecture_concepts(text: str, filename: str = "") -> list[str]:
 
 st.set_page_config(
     page_title="CogitoLearn | AI Academic Tutor",
+    page_icon="🧠",
     layout="wide",
     initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background: radial-gradient(circle at 15% 10%, #0d1b3e 0%, #070d1f 55%, #050914 100%);
+        color: #e6edf7;
+    }
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #09132c 0%, #060c1d 100%);
+        border-right: 1px solid rgba(79, 140, 255, 0.16);
+    }
+    .dark-card {
+        background: rgba(15, 27, 58, 0.72);
+        border: 1px solid rgba(96, 165, 250, 0.20);
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+    }
+    .student-row {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .avatar-img {
+        width: 46px;
+        height: 46px;
+        border-radius: 50%;
+        object-fit: cover;
+        border: 2px solid #3b82f6;
+    }
+    .online-dot {
+        color: #34d399;
+        font-size: 0.78rem;
+        font-weight: 600;
+    }
+    [data-testid="stTabs"] button[role="tab"] {
+        background: rgba(13, 24, 52, 0.65);
+        border: 1px solid rgba(96, 165, 250, 0.18);
+        border-radius: 10px 10px 0 0;
+        color: #cbd5e1;
+        padding: 8px 14px;
+    }
+    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+        background: rgba(37, 99, 235, 0.28);
+        border-color: #60a5fa;
+        color: #ffffff;
+        font-weight: 700;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 
@@ -215,12 +299,42 @@ init_session_state()
 
 # Sidebar: Ingestion & Session Settings
 with st.sidebar:
-    st.title("CogitoLearn")
-    st.caption("Multimodal Adaptive Tutoring System")
+    logo_uri = get_image_data_uri("logo")
+    if logo_uri:
+        st.markdown(
+            f"""
+            <div style="text-align:center;padding:8px 0 14px 0;">
+                <img src="{logo_uri}" style="width:58px;height:58px;border-radius:14px;object-fit:cover;border:1px solid rgba(96,165,250,0.4);" />
+                <div style="font-size:1.55rem;font-weight:800;color:#60a5fa;margin-top:6px;">CogitoLearn</div>
+                <div style="font-size:0.76rem;color:#94a3b8;">Multimodal Adaptive Tutoring System</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    else:
+        st.title("CogitoLearn")
+        st.caption("Multimodal Adaptive Tutoring System")
     st.divider()
 
     student_id = st.text_input("Student ID", value="student_01")
     course_id = st.text_input("Course ID", value="NLP_101")
+
+    avatar_uri = get_image_data_uri(student_id)
+    if avatar_uri:
+        st.markdown(
+            f"""
+            <div class="dark-card">
+                <div class="student-row">
+                    <img src="{avatar_uri}" class="avatar-img" />
+                    <div>
+                        <div style="font-weight:700;font-size:0.98rem;">{student_id}</div>
+                        <div class="online-dot">● Online</div>
+                    </div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     def _record_ws(section: str, item: dict) -> None:
         ws = _ensure_workspace_loaded(student_id, course_id, API_BASE_URL)
@@ -846,7 +960,7 @@ with tab_quiz:
                                 _render_aligned_text(f"- {fix_arabic_encoding(str(c_name))}: {c_val}", lang_code=detected_lang)
                     else:
                         st.info(fix_arabic_encoding(str(_eres_view)))
-                        
+
 # Tab 4: BKT & FSRS Student Dashboard
 with tab_dashboard:
     ws_now = _ensure_workspace_loaded(student_id, course_id, API_BASE_URL)

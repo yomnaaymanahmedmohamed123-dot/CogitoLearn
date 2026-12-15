@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "directive_id": "d21b56adce6c4459b43645482ec87fb0",
+  "intent": "CORRECT_MISCONCEPTION",
+  "text": "ليست الإجابة الصحيحة، دعنا نراجع الدليل معًا. الانتباه لا يقلل حجم المفردات، بل يربط الكلمات ببعضها.",
+  "emotion": "concerned",
+  "emotion_intensity": 0.6,
+  "gesture": "point_to_evidence",
+  "tts": {
+    "language": "ar-EG",
+    "rate": 1.0,
+    "pause_after_ms": 400
+  },
+  "visual": {
+    "kind": "highlight_span",
+    "span_id": "span-1",
+    "lecture_id": null,
+    "page_no": null,
+    "bbox": null,
+    "start_ms": null,
+    "end_ms": null,
+    "label_ar": "الدليل من المحاضرة"
+  },
+  "grounding_span_ids": [
+    "span-1",
+    "span-2"
+  ],
+  "next_action": "retry",
+  "pyramid": {
+    "background": "#000000",
+    "views": 4,
+    "rotations_deg": [
+      0,
+      90,
+      180,
+      270
+    ]
+  }
+}

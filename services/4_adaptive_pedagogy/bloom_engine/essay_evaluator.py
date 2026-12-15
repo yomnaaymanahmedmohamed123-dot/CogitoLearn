@@ -1,6 +1,5 @@
 """
 Essay Question Generator and Structured Rubric Auto-Evaluator.
-=============================================================
 Synthesizes higher-order open-ended Bloom assessment prompts (Analyze, Evaluate)
 equipped with multi-criterion scoring rubrics, and conducts automated,
 evidence-grounded essay evaluation with granular diagnostic feedback.
@@ -8,6 +7,8 @@ evidence-grounded essay evaluation with granular diagnostic feedback.
 
 import json
 import logging
+import os
+import re
 import uuid
 from typing import List, Dict, Optional
 from pydantic import BaseModel, Field
@@ -28,6 +29,18 @@ from common.contracts import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _loads_lenient(text: str):
+    """Parse model JSON, tolerating raw control chars and invalid escapes."""
+    text = re.sub(r"[\x00-\x1f]", " ", text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # Gemini sometimes emits Windows paths or LaTeX-ish backslashes that are
+        # not valid JSON escapes; double them and try once more.
+        fixed = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', text)
+        return json.loads(fixed)
 
 
 class EssayEvaluationResult(BaseModel):
@@ -167,7 +180,7 @@ Do not wrap in markdown or backticks. Output raw JSON only.
             lines = text.split("\n")
             text = "\n".join(lines[1:-1])
 
-        data = json.loads(text)
+        data = _loads_lenient(text)
 
         total_max = sum(r.max_score for r in question.rubric)
         if total_max <= 0:

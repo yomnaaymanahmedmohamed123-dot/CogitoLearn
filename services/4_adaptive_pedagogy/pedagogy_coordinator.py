@@ -59,6 +59,8 @@ from irt_engine.irt_model import (
     IRTItem,
 )
 from learning_path.path_planner import LearningPathPlanner, SessionPlan
+from pedagogy_additions import PedagogyAdditions
+import avatar_bridge
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,8 @@ class AssessmentPackage(BaseModel):
     mcqs_by_bloom: Dict[str, List[MCQQuestion]]
     essay_questions: List[EssayQuestion] = Field(default_factory=list)
     generated_at: str
+    # add02 gate rejections (empty unless a verifier was injected)
+    mcq_gate_rejections: List[Dict] = Field(default_factory=list)
 
 
 class ResponseFeedback(BaseModel):
@@ -86,6 +90,8 @@ class ResponseFeedback(BaseModel):
     mastery_level: str
     next_review_due: Optional[str] = None
     feedback_message: str
+    confidence: Optional[float] = None
+    avatar_directive: Optional[Dict] = None
 
 
 class EssayFeedback(BaseModel):
@@ -142,6 +148,7 @@ class PedagogyCoordinator:
         gemini_api_key: Optional[str] = None,
         state_persistence_path: Optional[str] = None,
         desired_retention: float = 0.90,
+        mcq_verifier=None,
     ):
         self.api_key = gemini_api_key
         self.bkt = BKTUpdater()
@@ -158,6 +165,10 @@ class PedagogyCoordinator:
         self.essay_eval_v2 = EssayEvaluatorV2()
         self.irt_estimator = AbilityEstimator()
         self.irt_selector = AdaptiveItemSelector(estimator=self.irt_estimator)
+        # --- additions wiring (add01/02/04/07/09/10/11/12/14 + bridge) ---
+        self.additions = PedagogyAdditions()
+        self.mcq_verifier = mcq_verifier  # Service-3 NLIVerifier, if injected
+        self.cat_selector = self.additions.cat_selector()
 
     def generate_assessment(
         self,
@@ -175,6 +186,20 @@ class PedagogyCoordinator:
             questions_per_level=questions_per_bloom_level,
         )
 
+        # add02: grounded MCQ quality gate, fail-closed, when a Service-3
+        # verifier is injected. Rejected items are dropped and recorded,
+        # never served unverified.
+        gate_rejections: List[Dict] = []
+        if self.mcq_verifier is not None:
+            gated_bank: Dict[str, List[MCQQuestion]] = {}
+            for level, questions in bloom_bank.items():
+                accepted, rejections = self.additions.gate_mcqs(
+                    questions, evidence_spans, self.mcq_verifier
+                )
+                gated_bank[level] = accepted
+                gate_rejections.extend(rejections)
+            bloom_bank = gated_bank
+
         essay_questions: List[EssayQuestion] = []
         if include_essay:
             essay = self.essay_eval.generate_essay_question(
@@ -191,6 +216,7 @@ class PedagogyCoordinator:
             mcqs_by_bloom=bloom_bank,
             essay_questions=essay_questions,
             generated_at=datetime.now(timezone.utc).isoformat(),
+            mcq_gate_rejections=gate_rejections,
         )
 
     def process_mcq_response(
@@ -198,6 +224,7 @@ class PedagogyCoordinator:
         student_id: str,
         question: MCQQuestion,
         selected_option_id: str,
+        confidence: Optional[float] = None,
     ) -> ResponseFeedback:
         """
         Evaluates student choice, diagnoses misconceptions, updates BKT mastery,
@@ -220,8 +247,12 @@ class PedagogyCoordinator:
         if not is_correct and misc_id:
             self.diagnoser.record_error(student_id, question.concept_id, misc_id)
 
-        # 3. Retrieve and update BKT mastery
+        # 3. Retrieve and update BKT mastery. add01: decay stored mastery
+        # by FSRS retrievability over the gap since last_review_at before
+        # the BKT update (persisted via the scheduled state below, so the
+        # decay is applied exactly once per gap).
         state = self.state_store.get_or_create_state(student_id, question.concept_id)
+        state = self.additions.decayed_state(state)
         prev_mastery = state.bkt_p_mastery
 
         updated_state = self.bkt.update_mastery(state, is_correct)
@@ -249,7 +280,7 @@ class PedagogyCoordinator:
         else:
             msg = f"إجابة غير دقيقة. {misc_exp or question.explanation}"
 
-        return ResponseFeedback(
+        feedback = ResponseFeedback(
             student_id=student_id,
             concept_id=question.concept_id,
             item_id=question.item_id,
@@ -263,7 +294,13 @@ class PedagogyCoordinator:
             mastery_level=classification,
             next_review_due=scheduled_state.next_review_due,
             feedback_message=msg,
+            confidence=confidence,
         )
+        # add03 bridge: every MCQ feedback also yields an avatar directive.
+        feedback.avatar_directive = avatar_bridge.from_mcq_feedback(
+            feedback, question
+        ).model_dump(mode="json")
+        return feedback
 
     def process_essay_response(
         self,
@@ -381,7 +418,19 @@ class PedagogyCoordinator:
         Fetches all concepts that are currently due for spaced repetition review.
         """
         profile = self.state_store.get_student_profile(student_id)
-        return self.fsrs.get_due_concepts(profile, current_date=current_date)
+        due = self.fsrs.get_due_concepts(profile, current_date=current_date)
+        # add01 read-only decay + add09 priority ranking (most-at-risk first)
+        decayed = [self.additions.decayed_state(s, now=current_date) for s in due]
+        try:
+            ranked = self.additions.ranked_due_reviews(
+                decayed, now=current_date, student_id=student_id
+            )
+            by_id = {s.concept_id: s for s in decayed}
+            ordered = [by_id[r.concept_id] for r in ranked if r.concept_id in by_id]
+            return ordered or decayed
+        except Exception:
+            logger.exception("add09 ranking failed; returning decayed due list")
+            return decayed
 
     # =====================================================================
     # v2 — advanced professional capabilities
@@ -437,7 +486,7 @@ class PedagogyCoordinator:
         student's BKT mastery map and the FSRS due list.
         """
         profile = self.state_store.get_student_profile(student_id)
-        mastery_map = {s.concept_id: s.bkt_p_mastery for s in profile}
+        mastery_map = {s.concept_id: self.additions.effective_mastery(s) for s in profile}
         due_ids = [s.concept_id for s in self.fsrs.get_due_concepts(profile)]
         planner = LearningPathPlanner(pkg_concepts, pkg_edges)
         return planner.plan_session(
@@ -523,3 +572,47 @@ class PedagogyCoordinator:
             next_session_plan=session_plan,
             recommendations_ar=recommendations,
         )
+
+    # =====================================================================
+    # additions wiring — remaining additions + avatar bridge
+    # =====================================================================
+
+    def plan_due_review_session(self, student_id: str, **kwargs):
+        """add09: bounded due-review session plan with reasons."""
+        profile = self.state_store.get_student_profile(student_id)
+        return self.additions.plan_due_reviews(profile, student_id=student_id, **kwargs)
+
+    def confidence_calibration(self, records):
+        """add04: Brier/ECE report over (confidence, correct) records."""
+        return self.additions.calibration_report(records)
+
+    def cluster_misconceptions(self, wrong_answers, **kwargs):
+        """add07: cluster wrong answers into misconception patterns."""
+        return self.additions.cluster_wrong_answers(wrong_answers, **kwargs)
+
+    def prerequisite_order(self, pkg_concepts, pkg_edges, **kwargs):
+        """add10: topological prerequisite order (CycleError on cycles)."""
+        graph = self.additions.prerequisite_graph(pkg_concepts, pkg_edges)
+        return graph.topological_order(**kwargs)
+
+    def analyze_items(self, scores, **kwargs):
+        """add11: classical item analysis over a response matrix."""
+        return self.additions.analyze_items(scores, **kwargs)
+
+    def select_next_cat_item(self, *args, **kwargs):
+        """add12: CAT next-item selection (legacy selector kept as fallback)."""
+        return self.cat_selector.select(*args, **kwargs)
+
+    def build_session_report(self, **kwargs):
+        """add14: deterministic Arabic session report."""
+        return self.additions.session_report(**kwargs)
+
+    def avatar_directive_for_feedback(self, feedback, question=None):
+        """add03: AvatarDirective from MCQ feedback."""
+        return avatar_bridge.from_mcq_feedback(feedback, question)
+
+    def avatar_directive_for_due_reviews(self, student_id: str):
+        """add03: hologram payload reminding about due reviews."""
+        due = self.get_due_reviews(student_id)
+        directive = avatar_bridge.from_due_reviews(student_id, due)
+        return avatar_bridge.to_hologram_payload(directive)
