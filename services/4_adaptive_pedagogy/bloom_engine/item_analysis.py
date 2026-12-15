@@ -1,6 +1,5 @@
 """
 MCQ v2 analytics: distractor plausibility ranking + classical item analysis.
-=============================================================================
 Two deterministic tools that upgrade the v1 MCQ generator's output quality:
 
 1. **Distractor plausibility ranking** — scores every distractor of an

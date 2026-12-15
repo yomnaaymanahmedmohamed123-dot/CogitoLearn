@@ -1,6 +1,5 @@
 """
 Prerequisite Learning Path — topological ordering with cycle detection.
-========================================================================
 Addition ``add10`` for CogitoLearn (standalone; does not modify the original).
 
 The existing ``learning_path/path_planner.py`` already topologically sorts

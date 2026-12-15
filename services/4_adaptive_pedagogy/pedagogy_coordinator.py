@@ -1,6 +1,5 @@
 """
 Pedagogy Coordinator for CogitoLearn Service 4.
-===============================================
 Central orchestrator linking Bloom Question Generation, Bayesian Knowledge Tracing (BKT),
 FSRS Spaced Repetition Scheduling, and PKG-Driven Misconception Remediation.
 Provides high-level APIs consumed by Service 5 (Interactive UI) and Service 3 (Router/RAG).

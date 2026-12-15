@@ -1,6 +1,5 @@
 """
 CogitoLearn - Central Domain Contracts & Unified Schemas
-=========================================================
 This module defines the immutable Pydantic v2 data contracts exchanged
 between the 5 decoupled domain services, ensuring zero circular dependencies
 and contract-first isolation.

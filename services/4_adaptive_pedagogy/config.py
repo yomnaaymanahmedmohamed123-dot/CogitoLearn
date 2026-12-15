@@ -1,6 +1,5 @@
 """
 Central configuration for CogitoLearn Service 4 (Adaptive Pedagogy) v2.
-=======================================================================
 Single source of truth for every tunable weight, threshold and algorithmic
 constant used by the v2 engines (fitted BKT, 2PL IRT, FSRS-5, Bloom essay
 evaluator v2, item analysis, misconception diagnosis and learning-path

@@ -1,6 +1,5 @@
 """
 FSRS-5 scheduler (Free Spaced Repetition Scheduler, version 5).
-================================================================
 Upgrades the v1 FSRS-4.5 approximation in ``memory_optimizer.py`` to the
 FSRS-5 model:
 

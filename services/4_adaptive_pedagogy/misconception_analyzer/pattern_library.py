@@ -1,6 +1,5 @@
 """
 Expanded misconception pattern library.
-========================================
 Catalogue of named cognitive-error patterns used across Service 4.  The
 v1 diagnoser only stored raw misconception ids; this library gives every
 pattern a definition, a category, a severity weight, the Bloom level at

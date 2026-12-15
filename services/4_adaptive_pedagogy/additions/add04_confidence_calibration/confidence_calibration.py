@@ -1,6 +1,5 @@
 """
 Confidence calibration for CogitoLearn (addition add04).
-========================================================
 
 Idea
 ----

@@ -1,6 +1,5 @@
 """
 Import bootstrap for the CogitoLearn paper features.
-=====================================================
 The original repository (``cogitolearn_v2``) is NOT modified by these
 features.  Service 4 modules import each other by bare package names
 (``bkt_engine...``, ``config``, ``common.contracts``), which only resolve

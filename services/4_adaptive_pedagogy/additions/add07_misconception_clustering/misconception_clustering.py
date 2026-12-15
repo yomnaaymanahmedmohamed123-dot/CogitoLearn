@@ -1,6 +1,5 @@
 """
 Misconception clustering for CogitoLearn (addition add07).
-===========================================================
 
 Clusters students' *wrong* answers so that answers expressing the same
 underlying misconception land in one group, even when worded differently.

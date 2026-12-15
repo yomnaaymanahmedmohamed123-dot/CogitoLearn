@@ -1,6 +1,5 @@
 """
 CogitoLearn addition 03 — Avatar Directive Bridge
-==================================================
 A single, transport-agnostic contract (``AvatarDirective``) that turns
 pedagogy / verified-RAG outputs into everything an embodied tutor needs
 for one utterance:

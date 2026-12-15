@@ -1,6 +1,5 @@
 """
 IRT CAT next-item selector (2PL) — CogitoLearn addition 12.
-============================================================
 
 Selects the next computerised-adaptive-testing (CAT) item: the unused
 item carrying the most Fisher information at the student's current

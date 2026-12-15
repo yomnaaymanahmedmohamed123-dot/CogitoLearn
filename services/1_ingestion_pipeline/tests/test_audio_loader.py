@@ -34,6 +34,7 @@ class TestAudioLoader(unittest.TestCase):
             model_name="small",
             device="cpu",
             compute_type="int8",
+            align=True,
         )
 
         self.sample_segments = [
@@ -257,6 +258,99 @@ class TestAudioLoader(unittest.TestCase):
             document.metadata["total_words"],
             2,
         )
+
+    # --------------------------------------------------
+    # TEST 9b: Alignment is skipped when it would not fit in RAM.
+    # --------------------------------------------------
+
+    def test_alignment_skipped_when_disabled(self):
+
+        loader = AudioLoader(
+            model_name="small",
+            device="cpu",
+            compute_type="int8",
+            align=False,
+        )
+
+        with (
+            patch.object(
+                loader,
+                "transcribe",
+                return_value=(self.sample_result, object()),
+            ),
+            patch.object(
+                loader,
+                "align_transcription",
+                side_effect=AssertionError("aligner must not be loaded"),
+            ),
+        ):
+
+            document = loader.load_audio(
+                str(self.audio_path)
+            )
+
+        self.assertEqual(
+            document.metadata["alignment_status"],
+            "DISABLED",
+        )
+
+        self.assertEqual(len(document.elements), 1)
+
+    def test_alignment_skipped_on_low_memory(self):
+
+        loader = AudioLoader(
+            model_name="small",
+            device="cpu",
+            compute_type="int8",
+        )
+
+        with patch.object(
+            loader,
+            "available_memory_gb",
+            return_value=1.9,
+        ):
+
+            run_alignment, reason = loader.alignment_plan()
+
+        self.assertFalse(run_alignment)
+
+        self.assertEqual(reason, "SKIPPED_LOW_MEMORY")
+
+    def test_alignment_runs_when_memory_allows(self):
+
+        loader = AudioLoader(
+            model_name="small",
+            device="cpu",
+            compute_type="int8",
+        )
+
+        with patch.object(
+            loader,
+            "available_memory_gb",
+            return_value=8.0,
+        ):
+
+            run_alignment, reason = loader.alignment_plan()
+
+        self.assertTrue(run_alignment)
+
+        self.assertEqual(reason, "auto")
+
+    def test_alignment_env_switch(self):
+
+        loader = AudioLoader(
+            model_name="small",
+            device="cpu",
+            compute_type="int8",
+        )
+
+        with patch.dict("os.environ", {"WHISPER_ALIGN": "0"}):
+
+            self.assertFalse(loader.alignment_plan()[0])
+
+        with patch.dict("os.environ", {"WHISPER_ALIGN": "1"}):
+
+            self.assertTrue(loader.alignment_plan()[0])
 
     # --------------------------------------------------
     # TEST 10: Preserve transcription if alignment fails.

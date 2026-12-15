@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
 End-to-end demo of CogitoLearn Service 4 v2 with a simulated student.
-=====================================================================
 Runs a full adaptive-pedagogy loop without any external services:
 
 1. Builds a small prerequisite graph (Tokenization -> Embeddings -> Attention).

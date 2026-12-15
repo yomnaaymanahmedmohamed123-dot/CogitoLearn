@@ -1,6 +1,5 @@
 """
 Essay Evaluator v2 — deterministic multi-criteria scoring.
-==========================================================
 Upgrades the v1 rule-based fallback (which scored mostly by length) to a
 transparent, reproducible four-criteria model:
 

@@ -1,6 +1,5 @@
 """
 Learning-path planner over the Pedagogical Knowledge Graph (PKG).
-==================================================================
 Builds ordered study plans from three fused signals:
 
 * **Prerequisite structure** — PKG ``PREREQUISITE_OF`` edges define a DAG;

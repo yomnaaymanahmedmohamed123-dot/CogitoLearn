@@ -1,6 +1,5 @@
 """
 Due Review Planner — ترتيب مراجعات FSRS المستحقة بالأولوية
-============================================================
 إضافة مستقلة (stdlib فقط) فوق مُجدوِل FSRS الحالي في CogitoLearn
 (``services/4_adaptive_pedagogy/fsrs_scheduler/memory_optimizer.py``).
 

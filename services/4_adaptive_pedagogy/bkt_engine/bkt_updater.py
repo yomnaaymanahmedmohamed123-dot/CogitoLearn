@@ -1,6 +1,5 @@
 """
 Bayesian Knowledge Tracing (BKT) Engine for CogitoLearn.
-========================================================
 This module implements the standard 4-parameter BKT probabilistic model:
 - P(L0): Initial probability of concept mastery
 - P(T): Transition probability (learning rate from unlearned to learned)

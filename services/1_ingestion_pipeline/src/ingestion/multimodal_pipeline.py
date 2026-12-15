@@ -1,4 +1,4 @@
-﻿
+
 # ==========================================================
 # CogitoLearn - Multimodal Ingestion Pipeline
 # Stage 1: Standalone Image Ingestion

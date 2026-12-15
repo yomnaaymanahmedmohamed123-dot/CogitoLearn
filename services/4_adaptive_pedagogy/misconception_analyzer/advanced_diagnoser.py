@@ -1,6 +1,5 @@
 """
 Advanced misconception diagnoser — confidence-scored diagnoses.
-================================================================
 Extends the v1 :class:`ErrorDiagnoser` (which it subclasses, so every v1
 method keeps working) with:
 

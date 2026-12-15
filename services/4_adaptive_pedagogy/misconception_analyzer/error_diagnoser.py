@@ -1,6 +1,5 @@
 """
 Misconception Analyzer and Adaptive Remediation Diagnoser.
-==========================================================
 Identifies cumulative conceptual misconceptions, traverses the Pedagogical
 Knowledge Graph (PKG) to isolate prerequisite knowledge gaps, and constructs
 scaffolded remediation pathways within the student's Zone of Proximal Development (ZPD).

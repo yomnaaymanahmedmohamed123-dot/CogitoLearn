@@ -1,6 +1,5 @@
 """
 BKT parameter fitting, forgetting decay and prediction evaluation.
-==================================================================
 Advanced companion to :class:`BKTUpdater` (v1).  BKT is a two-state
 hidden Markov model per concept, so its four parameters
 ``(P(L0), P(T), P(G), P(S))`` can be *learned from data* instead of being

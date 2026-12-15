@@ -55,12 +55,48 @@ class EssaySubmissionRequest(BaseModel):
     student_answer: str
 
 
+def _coerce_spans(raw_spans):
+    """The ingestion route stores spans as plain dicts; Service 4 engines expect
+    EvidenceSpan models, so convert them before handing them over."""
+    spans = []
+    for span in raw_spans or []:
+        if isinstance(span, EvidenceSpan):
+            spans.append(span)
+            continue
+        if not isinstance(span, dict):
+            continue
+        data = dict(span)
+        data.setdefault("content_text", data.get("text", ""))
+        data.setdefault("page_no", data.get("page_number"))
+        allowed = {key: value for key, value in data.items() if key in EvidenceSpan.model_fields}
+        try:
+            spans.append(EvidenceSpan(**allowed))
+        except Exception:
+            continue
+    return spans
+
+
+def _coerce_concepts(raw_concepts):
+    concepts = []
+    for concept in raw_concepts or []:
+        if isinstance(concept, dict):
+            allowed = {key: value for key, value in concept.items() if key in PKGConcept.model_fields}
+            try:
+                concept = PKGConcept(**allowed)
+            except Exception:
+                continue
+        concepts.append(concept)
+    return concepts
+
+
 @router.post("/generate-quiz")
 def generate_quiz(req: QuizGenerationRequest):
     lecture_data = lecture_store.get(req.lecture_id)
     if not lecture_data:
         raise HTTPException(status_code=404, detail="Lecture not found in active session store.")
 
+    concepts = _coerce_concepts(lecture_data.get("concepts", []))
+    spans = _coerce_spans(lecture_data.get("spans", []))
     # Normalize ingestion payloads before passing them to generators.
     try:
         concepts = [

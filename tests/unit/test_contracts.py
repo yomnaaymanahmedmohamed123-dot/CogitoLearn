@@ -1,6 +1,5 @@
 """
 Core Contract & Schema Integrity Tests
-======================================
 Ensures that all domain models can be instantiated and validated properly.
 """
 

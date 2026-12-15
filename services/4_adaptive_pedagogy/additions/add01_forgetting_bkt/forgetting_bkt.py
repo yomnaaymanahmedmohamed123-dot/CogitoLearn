@@ -1,6 +1,5 @@
 """
 Forgetting-Aware BKT x FSRS for CogitoLearn (addition add01).
-==============================================================
 Standard BKT (``bkt_engine/bkt_updater.py``) only moves mastery when the
 student answers; between sessions ``bkt_p_mastery`` stays frozen even
 though FSRS retrievability decays.  This module couples the two: before

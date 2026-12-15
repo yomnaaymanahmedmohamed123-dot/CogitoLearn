@@ -1,6 +1,5 @@
 """
 Feature 1 — Adaptive Bloom-targeted question planner.
-======================================================
 What the original Service 4 already does: ``MCQGenerator.generate_bloom_bank``
 produces one question per Bloom level for every student alike, and the
 rule-based fallback always puts the correct option first.

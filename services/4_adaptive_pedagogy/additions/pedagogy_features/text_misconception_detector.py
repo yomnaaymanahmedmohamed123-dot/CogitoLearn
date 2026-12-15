@@ -1,6 +1,5 @@
 """
 Feature 2 — Free-text misconception detector (Arabic + English).
-=================================================================
 What the original Service 4 already does: misconceptions are only ever
 recorded when a student picks a tagged MCQ distractor
 (``PedagogyCoordinator.process_mcq_response`` ->

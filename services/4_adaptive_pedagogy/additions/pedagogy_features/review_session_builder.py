@@ -1,6 +1,5 @@
 """
 Feature 3 — Workload-aware FSRS review-session builder.
-========================================================
 What the original Service 4 already does: ``FSRSScheduler.get_due_concepts``
 returns every due concept as a flat list, and ``FSRS5Scheduler`` can
 forecast due *counts* per day.  Neither answers the student's actual

@@ -1,6 +1,5 @@
 """
 FSRS-4.5 (Free Spaced Repetition Scheduler) Memory Optimizer.
-=============================================================
 Computes memory retrievability, updates stability and difficulty, and
 calculates optimal spaced repetition intervals calibrated for university courses.
 

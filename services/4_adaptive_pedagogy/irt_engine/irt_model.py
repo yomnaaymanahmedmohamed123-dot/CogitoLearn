@@ -1,6 +1,5 @@
 """
 Item Response Theory (IRT) engine — 2PL model.
-===============================================
 Implements the two-parameter logistic (2PL) model:
 
     P(correct | theta, a, b) = 1 / (1 + exp(-a * (theta - b)))

@@ -1,6 +1,5 @@
 """
 Thread-safe Student State Store for CogitoLearn.
-================================================
 Manages per-student, per-concept knowledge profiles with in-memory caching
 and optional JSON persistence.
 """
