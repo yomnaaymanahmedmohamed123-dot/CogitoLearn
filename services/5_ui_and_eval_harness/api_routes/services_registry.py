@@ -1076,6 +1076,27 @@ class _FallbackPoint:
         return self.payload[key]
 
 
+class _FallbackEmbedder:
+    """Lightweight embedder fallback when sentence-transformers / heavy models are absent."""
+
+    def __init__(self, dim: int = 384) -> None:
+        self.dim = dim
+
+    def encode_query(self, text: str) -> List[float]:
+        try:
+            from common.lexical import hash_embed
+
+            vec = hash_embed(text or "", dim=self.dim, normalize=True)[0]
+            return vec.tolist() if hasattr(vec, "tolist") else list(vec)
+        except Exception:
+            return [0.0] * self.dim
+
+    def encode(self, texts: Union[str, List[str]], **kwargs: Any) -> Any:
+        if isinstance(texts, str):
+            return self.encode_query(texts)
+        return [self.encode_query(t) for t in (texts or [])]
+
+
 class _FallbackQdrantStore:
     """Minimal store-backed fallback when qdrant_client is not installed."""
 
@@ -1113,6 +1134,7 @@ class _FallbackMemoryService:
     def __init__(self) -> None:
         self.collection_name = os.getenv("QDRANT_COLLECTION", "academic_lectures_hash_384")
         self.qdrant = _FallbackQdrantStore(self)
+        self.embedder = _FallbackEmbedder(dim=int(os.getenv("EMBED_DIM", "384")))
 
     def process_and_index_text(
         self, text: str, lecture_id: str, course_id: str = "NLP_101"
