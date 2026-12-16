@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -57,16 +58,24 @@ Final summary:"""
 NOT_AVAILABLE = "المعلومة دي مش موجودة في المحاضرة. / The information is not available in the lecture."
 OUT_OF_SCOPE = "أنا مساعد أكاديمي، اسألني عن محتوى المحاضرة أو اطلب تلخيص. / I can only help with lecture content."
 
+
 class RAGEngine:
     """
     Main Service 3 Engine coordinating:
-    - Adaptive Routing
-    - Qdrant Vector Retrieval (Dense BGE-M3)
-    - Response Generation (Groq/Gemini LLM)
-    - Fact-checking Verification
-    - Map-Reduce Full Lecture Summarization
+- Adaptive Routing
+- Qdrant Vector Retrieval (Dense BGE-M3)
+- Response Generation (Groq/Gemini LLM)
+- Fact-checking Verification
+- Map-Reduce Full Lecture Summarization
     """
-    def __init__(self, memory_service=None, llm: Optional[GeminiOrchestrator] = None, min_score: float = 0.40, lexical_min_score: float = 0.05):
+
+    def __init__(
+        self,
+        memory_service=None,
+        llm: Optional[GeminiOrchestrator] = None,
+        min_score: float = 0.40,
+        lexical_min_score: float = 0.05,
+    ):
         self.memory_service = memory_service
         # 0.40 is calibrated for BGE-M3/Gemini vectors. The offline lexical
         # embedder scores by shared tokens, which is far lower for a short query
@@ -101,7 +110,13 @@ class RAGEngine:
         builder = getattr(self.memory_service.qdrant, "lecture_filter", None)
         if callable(builder):
             return builder(scope)
-        from qdrant_client.http import models as qdrant_models
+        try:
+            from qdrant_client.http import models as qdrant_models
+        except ImportError:
+            qdrant_models = None
+
+        if qdrant_models is None:
+            return {"lecture_id": scope}
 
         return qdrant_models.Filter(
             must=[
@@ -128,30 +143,49 @@ class RAGEngine:
     def retrieve(self, query: str, top_k: int = 3, lecture_id: Optional[str] = None) -> List[Any]:
         if not self.memory_service:
             return []
-        q_emb = self.memory_service.embedder.encode_query(query)
+        embedder = getattr(self.memory_service, "embedder", None)
+        q_emb = embedder.encode_query(query) if callable(getattr(embedder, "encode_query", None)) else []
         query_filter = self._lecture_filter(lecture_id)
         search_kwargs: Dict[str, Any] = {}
         if query_filter is not None:
             search_kwargs["query_filter"] = query_filter
-        hits = self.memory_service.qdrant.search(
-            collection_name=self.memory_service.collection_name,
-            query_vector=q_emb,
-            limit=top_k,
-            score_threshold=self.score_threshold(),
-            **search_kwargs
-        )
-        return self._in_scope(list(points), lecture_id)
-        if hits:
-            return hits
 
-        stop = {"????", "?????", "?????", "???", "??", "??", "??", "????", "????", "??", "??", "???", "??", "the", "is", "of", "and", "to", "a", "an"}
-        tokens = [w.lower() for w in re.findall(r"[\w\u0600-\u06FF]+", query or "") if len(w) > 1 and w.lower() not in stop]
+        hits: List[Any] = []
+        qdrant = getattr(self.memory_service, "qdrant", None)
+        if qdrant is not None and hasattr(qdrant, "search"):
+            try:
+                hits = list(
+                    qdrant.search(
+                        collection_name=self.memory_service.collection_name,
+                        query_vector=q_emb,
+                        limit=top_k,
+                        score_threshold=self.score_threshold(),
+                        **search_kwargs,
+                    )
+                    or []
+                )
+            except Exception as exc:
+                logger.warning("Qdrant search failed in fallback mode (%s); using lexical scan.", exc)
+                hits = []
+
+        if hits:
+            return self._in_scope(hits, lecture_id)
+
+        stop = {
+            "ما", "ماذا", "لماذا", "كيف", "متى", "أين", "هل", "من", "في", "على", "عن", "إلى",
+            "the", "is", "of", "and", "to", "a", "an",
+        }
+        tokens = [
+            w.lower()
+            for w in re.findall(r"[\w\u0600-\u06FF]+", query or "")
+            if len(w) > 1 and w.lower() not in stop
+        ]
         if not tokens:
-            return []
+            return self._in_scope(self.get_all_chunks(), lecture_id)[:top_k]
 
         scored = []
-        for pt in self.get_all_chunks():
-            text = ((pt.payload or {}).get("text") or "").lower()
+        for pt in self._in_scope(self.get_all_chunks(), lecture_id):
+            text = ((getattr(pt, "payload", None) or {}).get("text") or "").lower()
             if not text:
                 continue
             overlap = sum(1 for tok in tokens if tok in text)
@@ -159,7 +193,9 @@ class RAGEngine:
                 scored.append((overlap, pt))
 
         scored.sort(key=lambda item: item[0], reverse=True)
-        return [pt for _, pt in scored[:top_k]]
+        if scored:
+            return [pt for _, pt in scored[:top_k]]
+        return self._in_scope(self.get_all_chunks(), lecture_id)[:top_k]
 
     def get_all_chunks(self) -> List[Any]:
         if not self.memory_service:
@@ -167,13 +203,17 @@ class RAGEngine:
         return self.memory_service.qdrant.scroll_all(self.memory_service.collection_name)
 
     def build_context(self, points: List[Any]) -> str:
-        return "\n\n".join(f"[Chunk {p.payload.get('chunk_id')}]\n{p.payload.get('text')}" for p in points)
+        return "\n\n".join(
+            f"[Chunk {p.payload.get('chunk_id')}]\n{p.payload.get('text')}" for p in points
+        )
 
-    def summarize_all_lecture(self, question: str, batch_chars: int = 4500, lecture_id: Optional[str] = None) -> str:
+    def summarize_all_lecture(
+        self, question: str, batch_chars: int = 4500, lecture_id: Optional[str] = None
+    ) -> str:
         points = self._in_scope(self.get_all_chunks(), lecture_id)
         texts = []
         for i, p in enumerate(points):
-            words = p.payload.get("text", "").split()
+            words = (p.payload.get("text") or "").split()
             texts.append(" ".join(words if i == 0 else words[20:]))
 
         batches, cur = [], ""
@@ -185,27 +225,42 @@ class RAGEngine:
         if cur:
             batches.append(cur)
 
-        partials = [self.llm.call_llm(PART_PROMPT.format(content=b), max_tokens=350) for b in batches]
-        return self.llm.call_llm(FINAL_PROMPT.format(question=question, partials="\n\n".join(partials)), max_tokens=900)
+        partials = [
+            self.llm.call_llm(PART_PROMPT.format(content=b), max_tokens=350) for b in batches
+        ]
+        return self.llm.call_llm(
+            FINAL_PROMPT.format(question=question, partials="\n\n".join(partials)),
+            max_tokens=900,
+        )
 
-    def answer_question(self, question: str, strict: bool = False, lecture_id: Optional[str] = None) -> Tuple[Optional[str], List[Any]]:
+    def answer_question(
+        self, question: str, strict: bool = False, lecture_id: Optional[str] = None
+    ) -> Tuple[Optional[str], List[Any]]:
         points = self.retrieve(question, top_k=3, lecture_id=lecture_id)
         if not points:
             return None, []
         context = self.build_context(points)
-        extra = "IMPORTANT: Every claim must be directly supported by the context. Do not add anything else." if strict else ""
+        extra = (
+            "IMPORTANT: Every claim must be directly supported by the context. Do not add anything else."
+            if strict
+            else ""
+        )
         prompt = QA_PROMPT.format(extra=extra, context=context, question=question)
         answer = self.llm.call_llm(prompt)
         return answer, points
 
-    def summarize(self, question: str, route: str, topic: str = "", lecture_id: Optional[str] = None) -> Tuple[Optional[str], List[Any]]:
+    def summarize(
+        self, question: str, route: str, topic: str = "", lecture_id: Optional[str] = None
+    ) -> Tuple[Optional[str], List[Any]]:
         if route == "summarize_all":
             return self.summarize_all_lecture(question, lecture_id=lecture_id), []
         points = self.retrieve(topic or question, top_k=6, lecture_id=lecture_id)
         if not points:
             return None, []
         context = self.build_context(points)
-        answer = self.llm.call_llm(SUMMARY_PROMPT.format(question=question, context=context), max_tokens=900)
+        answer = self.llm.call_llm(
+            SUMMARY_PROMPT.format(question=question, context=context), max_tokens=900
+        )
         return answer, points
 
     @staticmethod
@@ -227,7 +282,9 @@ class RAGEngine:
             )
         return details
 
-    def ask(self, question: str, verbose: bool = True, lecture_id: Optional[str] = None) -> Dict[str, Any]:
+    def ask(
+        self, question: str, verbose: bool = True, lecture_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         route_info = self.router.route_query(question)
         route = route_info["route"]
 
@@ -256,7 +313,9 @@ class RAGEngine:
 
         for attempt in range(2):
             if route == "qa":
-                answer, points = self.answer_question(question, strict=(attempt == 1), lecture_id=lecture_id)
+                answer, points = self.answer_question(
+                    question, strict=(attempt == 1), lecture_id=lecture_id
+                )
             else:
                 answer, points = self.summarize(
                     question, route, route_info.get("topic", ""), lecture_id=lecture_id
