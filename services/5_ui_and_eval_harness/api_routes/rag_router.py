@@ -96,7 +96,9 @@ def summarize_lecture(lecture_id: str = "default") -> Dict[str, Any]:
                 else all_points
             )
 
-            if lecture_points:
+            if full_text.strip():
+                summary_text = _summarize_texts_map_reduce(full_text.splitlines(), question=question)
+            elif lecture_points:    
                 if len(lecture_points) == len(all_points):
                     summary_text = rag_engine.summarize_all_lecture(question=question)
                 else:
