@@ -300,19 +300,52 @@ class UnifiedLLMAdapter:
         return any(marker in text for marker in self.AUTH_ERROR_MARKERS)
 
     def _offline_answer(self, prompt: str, system: str, temperature: float, max_tokens: int) -> str:
-      if self._offline is not None:
-          return self._offline.call_llm(
-              prompt,
-              system=system,
-              temperature=temperature,
-              max_tokens=max_tokens,
-          )
-      lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
-      if not lines:
-          return "No lecture content available."
-      body = "\n".join(f"- {ln}" for ln in lines[:12])
-      return f"Lecture Summary (Offline Extractive Mode):\n{body}"[: max(300, max_tokens * 4)]
+        if self._offline is not None:
+            return self._offline.call_llm(
+                prompt,
+                system=system,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
 
+        raw = prompt or ""
+        for marker in ("Excerpt:", "Partial summaries:", "Content:"):
+            if marker in raw:
+                raw = raw.split(marker, 1)[1]
+                break
+
+        skip_prefixes = (
+            "you are an ai academic tutor",
+            "combine the partial summaries",
+            "use only the partial summaries",
+            "reply in the same language",
+            "student request:",
+            "partial summaries:",
+            "summarize the following lecture excerpt",
+            "use only the excerpt",
+            "excerpt:",
+            "bullet points:",
+            "final summary:",
+            "summary:",
+            "lecture summary (offline extractive mode)",
+            "---section---",
+            "---slide---",
+        )
+
+        clean_lines: List[str] = []
+        for ln in raw.splitlines():
+            line = ln.strip().lstrip("-•* ").strip()
+            if not line:
+                continue
+            if line.lower().startswith(skip_prefixes):
+                continue
+            clean_lines.append(line)
+
+        if not clean_lines:
+            return "No lecture content available."
+
+        body = "\n".join(f"- {ln}" for ln in clean_lines[:15])
+        return f"Lecture Summary (Offline Extractive Mode):\n{body}"[: max(300, max_tokens * 4)]
     
     def provider(self) -> str:
         if self._disabled_reason:

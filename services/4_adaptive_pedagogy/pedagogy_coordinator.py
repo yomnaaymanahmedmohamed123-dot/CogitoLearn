@@ -175,15 +175,34 @@ class PedagogyCoordinator:
         evidence_spans: List[EvidenceSpan],
         include_essay: bool = True,
         questions_per_bloom_level: int = 1,
+        language: Optional[str] = None,
     ) -> AssessmentPackage:
         """
         Synthesizes an assessment package encompassing Bloom MCQ levels and essay questions.
         """
-        bloom_bank = self.mcq_gen.generate_bloom_bank(
-            concept=concept,
-            evidence_spans=evidence_spans,
-            questions_per_level=questions_per_bloom_level,
+        sample_txt = "\n".join(
+            getattr(s, "content_text", None) or (s.get("content_text") if isinstance(s, dict) else "") or ""
+            for s in (evidence_spans or [])[:25]
         )
+        lang = (language or "").strip().lower()
+        if lang not in ("ar", "en"):
+            ar_cnt = len(re.findall(r"[\u0600-\u06FF]", sample_txt))
+            en_cnt = len(re.findall(r"[A-Za-z]", sample_txt))
+            lang = "ar" if ar_cnt > en_cnt else "en"
+
+        try:
+            bloom_bank = self.mcq_gen.generate_bloom_bank(
+                concept=concept,
+                evidence_spans=evidence_spans,
+                questions_per_level=questions_per_bloom_level,
+                language=lang,
+            )
+        except TypeError:
+            bloom_bank = self.mcq_gen.generate_bloom_bank(
+                concept=concept,
+                evidence_spans=evidence_spans,
+                questions_per_level=questions_per_bloom_level,
+            )
 
         # add02: grounded MCQ quality gate, fail-closed, when a Service-3
         # verifier is injected. Rejected items are dropped and recorded,
@@ -201,11 +220,19 @@ class PedagogyCoordinator:
 
         essay_questions: List[EssayQuestion] = []
         if include_essay:
-            essay = self.essay_eval.generate_essay_question(
-                concept=concept,
-                evidence_spans=evidence_spans,
-                bloom_level=BloomLevel.ANALYZE,
-            )
+            try:
+                essay = self.essay_eval.generate_essay_question(
+                    concept=concept,
+                    evidence_spans=evidence_spans,
+                    bloom_level=BloomLevel.ANALYZE,
+                    language=lang,
+                )
+            except TypeError:
+                essay = self.essay_eval.generate_essay_question(
+                    concept=concept,
+                    evidence_spans=evidence_spans,
+                    bloom_level=BloomLevel.ANALYZE,
+                )
             essay_questions.append(essay)
 
         return AssessmentPackage(

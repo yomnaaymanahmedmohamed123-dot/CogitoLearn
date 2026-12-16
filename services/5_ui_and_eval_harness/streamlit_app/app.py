@@ -12,9 +12,34 @@ import streamlit as st
 from audio_sync_player import render_audio_sync
 from pdf_viewer_component import render_pdf_evidence
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
+API_BASE_URL = (
+    os.getenv("API_BASE_URL")
+    or os.getenv("BACKEND_URL")
+    or os.getenv("API_URL")
+    or "http://127.0.0.1:8080"
+).rstrip("/")
 WORKSPACE_FILE = Path(__file__).resolve().parent / ".cogitolearn_workspaces.json"
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
+def _api_request(method: str, path: str, **kwargs):
+    base = (API_BASE_URL or "http://127.0.0.1:8080").rstrip("/")
+    clean_path = path if path.startswith("/") else f"/{path}"
+    urls = [f"{base}{clean_path}"]
+    local_fallback = "http://127.0.0.1:8080"
+    if base != local_fallback:
+        urls.append(f"{local_fallback}{clean_path}")
+
+    last_exc = None
+    for url in urls:
+        try:
+            return requests.request(method, url, **kwargs)
+        except requests.exceptions.ConnectionError as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No backend URL available")
 
 
 def find_asset_file(stem_name: str):
@@ -93,7 +118,7 @@ def _ensure_workspace_loaded(sid: str, cid: str, api_base_url: str) -> dict:
                     merged[k] = list(local_ws[k])
 
         try:
-            r = requests.get(f"{api_base_url}/workspace/{sid}/{cid}", timeout=10)
+            r = _api_request("GET", f"/workspace/{sid}/{cid}", timeout=10)
             if r.ok and isinstance(r.json(), dict):
                 remote_ws = r.json()
                 for k in merged:
@@ -131,15 +156,15 @@ def _get_active_lecture_text_for_concepts(api_base_url: str) -> tuple[str, str]:
         return joined, fname
 
     if lid or fname:
-        for url in [
-            f"{api_base_url}/lectures/{lid}" if lid else "",
-            f"{api_base_url}/lecture/{lid}" if lid else "",
-            f"{api_base_url}/lectures",
+        for path in [
+            f"/lectures/{lid}" if lid else "",
+            f"/lecture/{lid}" if lid else "",
+            "/lectures",
         ]:
-            if not url:
+            if not path:
                 continue
             try:
-                r = requests.get(url, timeout=8)
+                r = _api_request("GET", path, timeout=8)
                 if r.ok:
                     data = r.json()
                     if isinstance(data, dict):
@@ -366,8 +391,9 @@ with st.sidebar:
         _save_all_workspaces(all_disk)
 
         try:
-            requests.post(
-                f"{API_BASE_URL}/workspace/{student_id}/{course_id}/append",
+            _api_request(
+                "POST",
+                f"/workspace/{student_id}/{course_id}/append",
                 json={"section": section, "payload": item},
                 timeout=10,
             )
@@ -402,7 +428,7 @@ with st.sidebar:
                 file_bytes = uploaded_file.getvalue()
                 files = {"file": (uploaded_file.name, file_bytes, uploaded_file.type)}
                 data = {"course_id": course_id}
-                resp = requests.post(f"{API_BASE_URL}/ingestion/upload", files=files, data=data, timeout=600)
+                resp = _api_request("POST", "/ingestion/upload", files=files, data=data, timeout=600)
                 resp.raise_for_status()
 
                 lec_resp = resp.json()
@@ -492,8 +518,9 @@ with tab_tutor:
         if st.button("Summarize Full Lecture", use_container_width=True):
             with st.spinner("Generating map-reduce summary..."):
                 try:
-                    res = requests.get(
-                        f"{API_BASE_URL}/rag/summarize",
+                    res = _api_request(
+                        "GET",
+                        "/rag/summarize",
                         params={"lecture_id": lecture_id},
                         timeout=600,
                     )
@@ -536,8 +563,9 @@ with tab_tutor:
         with st.chat_message("assistant"):
             with st.spinner("Retrieving evidence and verifying answer..."):
                 try:
-                    res = requests.post(
-                        f"{API_BASE_URL}/rag/chat",
+                    res = _api_request(
+                        "POST",
+                        "/rag/chat",
                         json={"question": user_prompt, "lecture_id": lecture_id},
                         timeout=120,
                     )
@@ -633,44 +661,49 @@ with tab_quiz:
             include_essay = st.checkbox("Include Essay Question", value=True)
         with c_col3:
             st.write("")
-            if st.button("Generate Assessment", type="primary", use_container_width=True):
-                with st.spinner("Generating Bloom-aligned questions..."):
-                    try:
-                        quiz_payload = {
-                            "lecture_id": lec["lecture_id"],
-                            "concept_id": concept_options.get(selected_name),
-                            "include_essay": include_essay,
-                            "questions_per_bloom_level": 1,
-                            "language": detected_lang,
-                        }
-                        res = requests.post(
-                            f"{API_BASE_URL}/pedagogy/generate-quiz",
+            gen_clicked = st.button("Generate Assessment", type="primary", use_container_width=True)
+
+        if gen_clicked:
+            with st.spinner("Generating Bloom-aligned questions..."):
+                try:
+                    quiz_payload = {
+                        "lecture_id": lec["lecture_id"],
+                        "concept_id": concept_options.get(selected_name),
+                        "include_essay": include_essay,
+                        "questions_per_bloom_level": 1,
+                        "language": detected_lang,
+                    }
+                    res = _api_request(
+                        "POST",
+                        "/pedagogy/generate-quiz",
+                        json=quiz_payload,
+                        timeout=600,
+                    )
+                    if res.status_code == 404:
+                        res = _api_request(
+                            "POST",
+                            "/generate-quiz",
                             json=quiz_payload,
                             timeout=600,
                         )
-                        if res.status_code == 404:
-                            res = requests.post(
-                                f"{API_BASE_URL}/generate-quiz",
-                                json=quiz_payload,
-                                timeout=600,
-                            )
-                        res.raise_for_status()
-                        gen_data = res.json()
-                        st.session_state.assessment = gen_data
-                        st.session_state.quiz_feedback = {}
-                        st.session_state.essay_feedback = None
-                        st.session_state["shuffled_options"] = {}
-                        _record_ws(
-                            "quizzes",
-                            {
-                                "lecture_id": lec["lecture_id"],
-                                "filename": lec.get("title") or lec["lecture_id"],
-                                "concept": selected_name,
-                                "package": gen_data,
-                            },
-                        )
-                    except Exception as exc:
-                        st.error(f"Quiz generation failed: {exc}")
+                    res.raise_for_status()
+                    gen_data = res.json()
+                    st.session_state.assessment = gen_data
+                    st.session_state.quiz_feedback = {}
+                    st.session_state.essay_feedback = None
+                    st.session_state["shuffled_options"] = {}
+                    _record_ws(
+                        "quizzes",
+                        {
+                            "lecture_id": lec["lecture_id"],
+                            "filename": lec.get("title") or lec["lecture_id"],
+                            "concept": selected_name,
+                            "package": gen_data,
+                        },
+                    )
+                except Exception as exc:
+                    st.error(f"Quiz generation failed: {exc}")
+                    st.button("Retry Generate Assessment", key="btn_retry_gen_quiz")
 
         assessment = st.session_state.assessment
         if assessment:
@@ -797,8 +830,9 @@ with tab_quiz:
                         else:
                             selected_oid = label_to_oid.get(chosen_label, str(chosen_label).split(")")[0].strip())
                             try:
-                                sub_res = requests.post(
-                                    f"{API_BASE_URL}/pedagogy/submit-mcq",
+                                sub_res = _api_request(
+                                    "POST",
+                                    "/pedagogy/submit-mcq",
                                     json={
                                         "student_id": student_id,
                                         "question": q,
@@ -894,8 +928,9 @@ with tab_quiz:
                 if st.button("Evaluate Essay", key=f"essay_btn_{eid_cur}"):
                     with st.spinner("Evaluating response against rubric..."):
                         try:
-                            e_res = requests.post(
-                                f"{API_BASE_URL}/pedagogy/submit-essay",
+                            e_res = _api_request(
+                                "POST",
+                                "/pedagogy/submit-essay",
                                 json={
                                     "student_id": student_id,
                                     "question": eq,
@@ -974,8 +1009,9 @@ with tab_dashboard:
             ws_now = _ensure_workspace_loaded(student_id, course_id, API_BASE_URL)
 
     try:
-        dash_res = requests.get(
-            f"{API_BASE_URL}/pedagogy/dashboard/{student_id}",
+        dash_res = _api_request(
+            "GET",
+            f"/pedagogy/dashboard/{student_id}",
             params={"_ts": st.session_state.get("_dash_tick", 0)},
             timeout=30,
         )

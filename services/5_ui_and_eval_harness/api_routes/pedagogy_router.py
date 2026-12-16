@@ -1,5 +1,6 @@
 import logging
-from typing import Optional
+import re
+from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from common.contracts import MCQQuestion, EssayQuestion, PKGConcept, ConceptType, EvidenceSpan
@@ -130,19 +131,45 @@ def generate_quiz(req: QuizGenerationRequest):
             concept_type=ConceptType.DEFINITION,
         )
 
+    sample_texts: List[str] = []
+    for sp in spans:
+        txt = getattr(sp, "content_text", None) or (sp.get("content_text") if isinstance(sp, dict) else "") or ""
+        if txt:
+            sample_texts.append(str(txt))
+    if not sample_texts and isinstance(lecture_data, dict):
+        for key in ("full_text", "text", "raw_markdown", "title"):
+            val = lecture_data.get(key)
+            if val:
+                sample_texts.append(str(val))
+
+    combined_sample = "\n".join(sample_texts[:30])
+    ar_chars = len(re.findall(r"[\u0600-\u06FF]", combined_sample))
+    en_chars = len(re.findall(r"[A-Za-z]", combined_sample))
+    detected_lang = "ar" if ar_chars > en_chars else "en"
+
     try:
-        assessment = pedagogy_coordinator.generate_assessment(
-            concept=target_concept,
-            evidence_spans=spans,
-            include_essay=req.include_essay,
-            questions_per_bloom_level=req.questions_per_bloom_level,
-        )
+        try:
+            assessment = pedagogy_coordinator.generate_assessment(
+                concept=target_concept,
+                evidence_spans=spans,
+                include_essay=req.include_essay,
+                questions_per_bloom_level=req.questions_per_bloom_level,
+                language=detected_lang,
+            )
+        except TypeError:
+            assessment = pedagogy_coordinator.generate_assessment(
+                concept=target_concept,
+                evidence_spans=spans,
+                include_essay=req.include_essay,
+                questions_per_bloom_level=req.questions_per_bloom_level,
+            )
         payload = assessment.model_dump()
         logger.info(
-            "GENERATED_ASSESSMENT keys=%s bloom_counts=%s essay_count=%s",
+            "GENERATED_ASSESSMENT keys=%s bloom_counts=%s essay_count=%s lang=%s",
             list(payload.keys()),
             {k: len(v) for k, v in (payload.get("mcqs_by_bloom") or {}).items()},
             len(payload.get("essay_questions") or []),
+            detected_lang,
         )
         return payload
     except Exception as e:
