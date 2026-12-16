@@ -275,7 +275,7 @@ class UnifiedLLMAdapter:
             logger.warning("Offline LLM adapter unavailable (%s); using minimal fallback.", exc)
             self._offline = None
         self._disabled_reason: Optional[str] = None
-        
+
     AUTH_ERROR_MARKERS = (
         "api key not valid",
         "api_key_invalid",
@@ -301,14 +301,14 @@ class UnifiedLLMAdapter:
 
     def _offline_answer(self, prompt: str, system: str, temperature: float, max_tokens: int) -> str:
         if self._offline is None:
-          return (prompt or "")[:500]
+            return (prompt or "")[:500]
         return self._offline.call_llm(
             prompt,
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
-            )
-            
+        )
+
     def provider(self) -> str:
         if self._disabled_reason:
             return "offline"
@@ -630,13 +630,100 @@ class Service1IngestionAdapter:
         if self._service1_root not in sys.path:
             sys.path.insert(0, self._service1_root)
 
-    def _get_doc_loader(self) -> Any:
+    @staticmethod
+    def _extract_docx_fallback_spans(temp_path: str, lecture_id: str) -> List[EvidenceSpan]:
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        spans: List[EvidenceSpan] = []
+        try:
+            with zipfile.ZipFile(temp_path) as zf:
+                if "word/document.xml" not in zf.namelist():
+                    return []
+                xml_bytes = zf.read("word/document.xml")
+        except Exception as exc:
+            logger.warning("Fallback DOCX zip read failed: %s", exc)
+            return []
+
+        try:
+            root = ET.fromstring(xml_bytes)
+        except Exception as exc:
+            logger.warning("Fallback DOCX XML parse failed: %s", exc)
+            return []
+
+        paragraphs: List[str] = []
+        for p_elem in root.iter():
+            if p_elem.tag.endswith("}p"):
+                texts = [
+                    (t_elem.text or "")
+                    for t_elem in p_elem.iter()
+                    if t_elem.tag.endswith("}t") and t_elem.text
+                ]
+                line = "".join(texts).strip()
+                if line:
+                    paragraphs.append(line)
+
+        for para in paragraphs:
+            spans.append(
+                EvidenceSpan(
+                    span_id=str(uuid.uuid4()),
+                    lecture_id=lecture_id,
+                    hierarchy_level=0,
+                    modality_kind="PROSE",
+                    content_text=para,
+                    page_no=1,
+                )
+            )
+        return spans
+
+    @staticmethod
+    def _extract_pptx_fallback_spans(temp_path: str, lecture_id: str) -> List[EvidenceSpan]:
+        import xml.etree.ElementTree as ET
+        import zipfile
+
+        spans: List[EvidenceSpan] = []
+        try:
+            with zipfile.ZipFile(temp_path) as zf:
+                slide_names = sorted(
+                    [
+                        n for n in zf.namelist()
+                        if re.match(r"^ppt/slides/slide\d+\.xml$", n)
+                    ],
+                    key=lambda name: int(re.search(r"(\d+)", name).group(1)),
+                )
+                for slide_idx, s_name in enumerate(slide_names):
+                    xml_bytes = zf.read(s_name)
+                    root = ET.fromstring(xml_bytes)
+                    texts = [
+                        (t_elem.text or "").strip()
+                        for t_elem in root.iter()
+                        if t_elem.tag.endswith("}t") and (t_elem.text or "").strip()
+                    ]
+                    slide_text = "\n".join(texts).strip()
+                    if slide_text:
+                        spans.append(
+                            EvidenceSpan(
+                                span_id=str(uuid.uuid4()),
+                                lecture_id=lecture_id,
+                                hierarchy_level=0,
+                                modality_kind="SLIDE",
+                                content_text=slide_text,
+                                page_no=slide_idx + 1,
+                            )
+                        )
+        except Exception as exc:
+            logger.warning("Fallback PPTX extraction failed: %s", exc)
+            return []
+        return spans
+
+    def _get_doc_loader(self) -> Optional[Any]:
         if self._doc_loader is None:
             self._ensure_service1_path()
             try:
                 loader_mod = importlib.import_module("src.ingestion.document_loader")
-            except ImportError as exc:
-                raise MissingDependencyError("docling", "DOCX/PPTX extraction", exc) from exc
+            except Exception as exc:  # noqa: BLE001 - fallback when docling is absent
+                logger.warning("DocumentLoader unavailable (%s); using lightweight fallback.", exc)
+                return None
             image_dir = os.path.join(ROOT_DIR, "data", "processed", "extracted_images")
             self._doc_loader = loader_mod.DocumentLoader(image_output_dir=image_dir)
         return self._doc_loader
@@ -791,6 +878,8 @@ class Service1IngestionAdapter:
 
         if suffix not in supported_suffixes:
             file_stream.seek(0)
+            if self.fallback_pipeline is None:
+                raise ValueError(f"Unsupported file extension: {suffix}")
             return await self.fallback_pipeline.ingest_media(
                 file_stream, filename, course_id
             )
@@ -842,8 +931,14 @@ class Service1IngestionAdapter:
                 if not spans:
                     spans = self._extract_pdf_gemini_ocr(raw_bytes, lecture_id)
             elif suffix in (".docx", ".pptx"):
-                doc_ast = self._get_doc_loader().load_document(temp_path)
-                spans = self._convert_elements_to_spans(doc_ast.elements, lecture_id)
+                doc_loader = self._get_doc_loader()
+                if doc_loader is not None:
+                    doc_ast = doc_loader.load_document(temp_path)
+                    spans = self._convert_elements_to_spans(doc_ast.elements, lecture_id)
+                elif suffix == ".docx":
+                    spans = self._extract_docx_fallback_spans(temp_path, lecture_id)
+                else:
+                    spans = self._extract_pptx_fallback_spans(temp_path, lecture_id)
             elif suffix in (".wav", ".mp3", ".m4a", ".ogg", ".flac"):
                 audio_ast = self._get_audio_loader().load_audio(temp_path)
                 spans = self._convert_elements_to_spans(audio_ast.elements, lecture_id)
@@ -852,6 +947,8 @@ class Service1IngestionAdapter:
                 spans = self._convert_elements_to_spans(video_ast.elements, lecture_id)
             else:
                 file_stream.seek(0)
+                if self.fallback_pipeline is None:
+                    raise ValueError(f"Unsupported file format: {filename}")
                 return await self.fallback_pipeline.ingest_media(file_stream, filename, course_id)
 
             if not spans:
@@ -885,6 +982,18 @@ def _safe_import_module(module_name: str) -> Optional[Any]:
         return None
 
 
+class _FallbackMemoryService:
+    """Lightweight fallback when MemoryService cannot initialize on slim builds."""
+
+    def process_and_index_text(
+        self, text: str, lecture_id: str, course_id: str = "NLP_101"
+    ) -> tuple[int, List[Any], List[Any]]:
+        chunks = [c.strip() for c in re.split(r"\n\s*\n+", text or "") if c.strip()]
+        if not chunks and (text or "").strip():
+            chunks = [text.strip()]
+        return len(chunks), [], []
+
+
 ingestion_mod = _safe_import_module("services.1_ingestion_pipeline.pipeline")
 memory_mod = _safe_import_module("services.2_memory_and_pkg.memory_service")
 rag_mod = _safe_import_module("services.3_router_and_verifier.rag_engine")
@@ -904,7 +1013,7 @@ memory_service = (
         qdrant_api_key=os.getenv("QDRANT_API_KEY"),
     )
     if memory_mod is not None and hasattr(memory_mod, "MemoryService")
-    else None
+    else _FallbackMemoryService()
 )
 llm_adapter = UnifiedLLMAdapter()
 rag_engine = (
