@@ -15,11 +15,12 @@ from typing import Any, BinaryIO, Dict, List, Optional, Union
 
 import numpy as np
 import requests
+
 try:
     import torch
-except ImportError:
+except Exception:  # noqa: BLE001 - optional on lightweight server builds
     torch = None
-    
+
 try:
     from dotenv import load_dotenv
 except ImportError:
@@ -38,7 +39,11 @@ _offline_warned: list = []
 
 def _register_safe_globals() -> None:
     """Allowlist trusted globals required by Pyannote / Lightning / OmegaConf checkpoints."""
-    add_safe = getattr(torch.serialization, "add_safe_globals", None)
+    if torch is None:
+        return
+
+    serialization = getattr(torch, "serialization", None)
+    add_safe = getattr(serialization, "add_safe_globals", None)
     if not callable(add_safe):
         return
 
@@ -164,8 +169,6 @@ def _install_gemini_hf_interceptor() -> None:
 
             api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
             if not api_key or genai is None:
-                # No embedding provider configured: fall back to the deterministic
-                # lexical embedder instead of failing the whole retrieval pipeline.
                 if not _lexical_warned:
                     logger.warning(
                         "No GEMINI_API_KEY/GOOGLE_API_KEY (or google-generativeai missing): "
@@ -197,10 +200,6 @@ def _install_gemini_hf_interceptor() -> None:
                     else:
                         vectors.extend(emb)
             except Exception as exc:  # noqa: BLE001 - never fail the pipeline on embeddings
-                # Not every AI Studio key can call embedContent (some return
-                # 401 ACCESS_TOKEN_TYPE_UNSUPPORTED) and a retired embedding model
-                # returns 404. Keep retrieval working with the offline lexical
-                # embedder instead of failing the whole upload with a 500.
                 if not _embed_warned:
                     logger.warning(
                         "Gemini embedding call failed (%s): using the offline lexical embedder. "
@@ -231,7 +230,6 @@ def _install_gemini_hf_interceptor() -> None:
             self.model_name = model_name
 
         def predict(self, sentences: List[Any], *args: Any, **kwargs: Any) -> np.ndarray:
-            # simple word-overlap score instead of a real cross-encoder
             scores: List[float] = []
             for pair in sentences:
                 if isinstance(pair, (list, tuple)) and len(pair) >= 2:
@@ -246,7 +244,6 @@ def _install_gemini_hf_interceptor() -> None:
                     scores.append(0.5)
             return np.asarray(scores, dtype=np.float32)
 
-    # Preserve the real HuggingFace SentenceTransformer.
     try:
         importlib.import_module("sentence_transformers")
     except ImportError as exc:
@@ -265,9 +262,6 @@ class MissingAPIKeyError(RuntimeError):
 
 
 class UnifiedLLMAdapter:
-    # LLM wrapper used by the RAG engine. Works with Gemini or any
-    # OpenAI-compatible endpoint (Groq, OpenAI, ...).
-
     def __init__(self) -> None:
         self.base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         self.groq_model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
@@ -276,11 +270,8 @@ class UnifiedLLMAdapter:
             "services.3_router_and_verifier.llm_adapters.offline_adapter"
         )
         self._offline = offline_mod.OfflineLLMAdapter()
-        # set when the provider rejects the credential, so later requests skip it
         self._disabled_reason: Optional[str] = None
 
-    # A rejected key is not a transient failure: retrying it four times only
-    # delays the same 500. These markers cover Google's 401/403 shapes.
     AUTH_ERROR_MARKERS = (
         "api key not valid",
         "api_key_invalid",
@@ -292,7 +283,6 @@ class UnifiedLLMAdapter:
     )
 
     def disabled_reason(self) -> Optional[str]:
-        """Why the configured provider was switched off, or None."""
         return self._disabled_reason
 
     def _is_auth_error(self, exc: BaseException) -> bool:
@@ -314,7 +304,6 @@ class UnifiedLLMAdapter:
         )
 
     def provider(self) -> str:
-        """Which backend call_llm will use: gemini, openai_compat or offline."""
         if self._disabled_reason:
             return "offline"
         try:
@@ -325,7 +314,6 @@ class UnifiedLLMAdapter:
     @staticmethod
     def _strict_provider() -> bool:
         return os.getenv("STRICT_PROVIDER", "").strip().lower() in ("1", "true", "yes", "on")
-        self.gemini_model = get_gemini_model_name()
 
     @staticmethod
     def _is_rate_limit_error(exc: Exception) -> bool:
@@ -384,9 +372,6 @@ class UnifiedLLMAdapter:
                 },
             )
         except Exception as exc:  # noqa: BLE001
-            # google.api_core raises ResourceExhausted for free-tier quota, and its
-            # 429 never reached the retry loop because it carries `code`, not
-            # `status_code`; without this the whole request surfaced as a 500.
             code = getattr(exc, "code", None)
             status = getattr(code, "value", code)
             text = str(exc)
@@ -465,9 +450,6 @@ class UnifiedLLMAdapter:
                 raise
             except Exception as exc:
                 if self._is_auth_error(exc) and not self._strict_provider():
-                    # The credential is dead (revoked, wrong type, wrong key).
-                    # Answer from the retrieved chunks instead of failing the
-                    # request, and stop calling this provider until restart.
                     self._disabled_reason = str(exc)[:300]
                     logger.warning(
                         "LLM provider rejected the credential (%s): answering in offline "
@@ -539,7 +521,7 @@ def _available_memory_gb() -> Optional[float]:
                 raw = handle.read().strip()
             if raw.isdigit():
                 value = int(raw)
-                if value < (1 << 62):  # v2 writes a huge number when unlimited
+                if value < (1 << 62):
                     limits.append(value)
         except OSError:
             continue
@@ -549,13 +531,6 @@ def _available_memory_gb() -> Optional[float]:
 
 
 def _whisper_model_name() -> str:
-    """WHISPER_MODEL when set, else a model that fits this machine.
-
-    whisperx keeps the acoustic model and the wav2vec2 aligner in RAM at the
-    same time; on a 1-2 GB box the `small` default gets the worker OOM-killed
-    mid-request with nothing in the log. Tiny fits there, small stays the
-    default everywhere else.
-    """
     configured = os.getenv("WHISPER_MODEL")
     if configured:
         return configured
@@ -577,8 +552,14 @@ def services_status() -> Dict[str, Any]:
     whisper_ok = _has_module("whisperx")
     cv_ok = _has_module("cv2")
 
-    formats = {"txt": True, "pdf": pdf_ok, "docx": docling_ok, "pptx": docling_ok,
-               "audio": whisper_ok, "video": whisper_ok and cv_ok}
+    formats = {
+        "txt": True,
+        "pdf": pdf_ok,
+        "docx": docling_ok,
+        "pptx": docling_ok,
+        "audio": whisper_ok,
+        "video": whisper_ok and cv_ok,
+    }
     s1_ready = sum(1 for v in formats.values() if v)
 
     missing = []
@@ -591,7 +572,8 @@ def services_status() -> Dict[str, Any]:
 
     provider = "none"
     try:
-        provider, _ = llm_adapter._resolve_provider()
+        if llm_adapter is not None:
+            provider, _ = llm_adapter._resolve_provider()
     except Exception:  # noqa: BLE001
         provider = "none"
 
@@ -606,7 +588,10 @@ def services_status() -> Dict[str, Any]:
             {
                 "service": "2_memory_and_pkg",
                 "status": "ready" if memory_service is not None else "unavailable",
-                "detail": "hierarchical index + PKG (" + ("remote qdrant" if getattr(memory_service.qdrant, "url", None) else "local in-process qdrant") + ")",
+                "detail": "hierarchical index + PKG (" + (
+                    "remote qdrant" if getattr(getattr(memory_service, "qdrant", None), "url", None)
+                    else "local in-process qdrant"
+                ) + ")",
             },
             {
                 "service": "3_router_and_verifier",
@@ -628,9 +613,6 @@ def services_status() -> Dict[str, Any]:
 
 
 class Service1IngestionAdapter:
-    # Connects uploaded files to Service 1's loaders. PDFs go through
-    # pypdfium2 first and fall back to Gemini when no text is found.
-
     def __init__(self, fallback_pipeline: Any) -> None:
         self.fallback_pipeline = fallback_pipeline
         self._service1_root = os.path.join(ROOT_DIR, "services", "1_ingestion_pipeline")
@@ -661,9 +643,6 @@ class Service1IngestionAdapter:
             except ImportError as exc:
                 raise MissingDependencyError("whisperx", "audio transcription", exc) from exc
             except Exception as exc:  # noqa: BLE001
-                # a broken install (for example torchaudio without AudioMetaData)
-                # raises at import time, not ImportError; report it as a dependency
-                # problem with the package's own message instead of a bare 500
                 raise MissingDependencyError(
                     "whisperx/torchaudio", "audio transcription", exc
                 ) from exc
@@ -732,7 +711,6 @@ class Service1IngestionAdapter:
             return []
         try:
             genai.configure(api_key=api_key)
-            model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
             model = genai.GenerativeModel(get_gemini_model_name())
             prompt = (
                 "Extract all readable text, headings, bullet points, and formulas from this lecture PDF. "
@@ -893,24 +871,48 @@ class Service1IngestionAdapter:
                 pass
 
 
-ingestion_mod = importlib.import_module("services.1_ingestion_pipeline.pipeline")
-memory_mod = importlib.import_module("services.2_memory_and_pkg.memory_service")
-rag_mod = importlib.import_module("services.3_router_and_verifier.rag_engine")
-pedagogy_mod = importlib.import_module("services.4_adaptive_pedagogy.pedagogy_coordinator")
+def _safe_import_module(module_name: str) -> Optional[Any]:
+    try:
+        return importlib.import_module(module_name)
+    except Exception as exc:  # noqa: BLE001 - keep gateway boot resilient if optional deps are absent
+        logger.warning("Optional service module '%s' failed to import: %s", module_name, exc)
+        return None
+
+
+ingestion_mod = _safe_import_module("services.1_ingestion_pipeline.pipeline")
+memory_mod = _safe_import_module("services.2_memory_and_pkg.memory_service")
+rag_mod = _safe_import_module("services.3_router_and_verifier.rag_engine")
+pedagogy_mod = _safe_import_module("services.4_adaptive_pedagogy.pedagogy_coordinator")
 
 gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
 
-_base_ingestion_pipeline = ingestion_mod.IngestionPipeline(gemini_api_key=gemini_key)
+_base_ingestion_pipeline = (
+    ingestion_mod.IngestionPipeline(gemini_api_key=gemini_key)
+    if ingestion_mod is not None and hasattr(ingestion_mod, "IngestionPipeline")
+    else None
+)
 ingestion_pipeline = Service1IngestionAdapter(_base_ingestion_pipeline)
-memory_service = memory_mod.MemoryService(
-    qdrant_url=os.getenv("QDRANT_URL"),
-    qdrant_api_key=os.getenv("QDRANT_API_KEY"),
+memory_service = (
+    memory_mod.MemoryService(
+        qdrant_url=os.getenv("QDRANT_URL"),
+        qdrant_api_key=os.getenv("QDRANT_API_KEY"),
+    )
+    if memory_mod is not None and hasattr(memory_mod, "MemoryService")
+    else None
 )
 llm_adapter = UnifiedLLMAdapter()
-rag_engine = rag_mod.RAGEngine(memory_service=memory_service, llm=llm_adapter)
-pedagogy_coordinator = pedagogy_mod.PedagogyCoordinator(
-    gemini_api_key=gemini_key,
-    state_persistence_path=os.path.join(ROOT_DIR, "data", "student_states.json"),
+rag_engine = (
+    rag_mod.RAGEngine(memory_service=memory_service, llm=llm_adapter)
+    if rag_mod is not None and hasattr(rag_mod, "RAGEngine")
+    else None
+)
+pedagogy_coordinator = (
+    pedagogy_mod.PedagogyCoordinator(
+        gemini_api_key=gemini_key,
+        state_persistence_path=os.path.join(ROOT_DIR, "data", "student_states.json"),
+    )
+    if pedagogy_mod is not None and hasattr(pedagogy_mod, "PedagogyCoordinator")
+    else None
 )
 lecture_store: Dict[str, Any] = {}
 
