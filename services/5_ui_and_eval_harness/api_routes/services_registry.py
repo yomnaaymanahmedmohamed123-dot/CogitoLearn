@@ -716,6 +716,42 @@ class Service1IngestionAdapter:
             return []
         return spans
 
+    @staticmethod
+    def _extract_media_gemini_fallback(
+        raw_bytes: bytes, mime_type: str, lecture_id: str, modality_kind: str
+    ) -> List[EvidenceSpan]:
+        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        if not api_key or genai is None or not raw_bytes:
+            return []
+        try:
+            genai.configure(api_key=api_key)
+            model = genai.GenerativeModel(get_gemini_model_name())
+            prompt = (
+                "Transcribe and extract all spoken words, slide text, and key lecture content clearly. "
+                "Separate major sections with '---SECTION---'. Output only the extracted text."
+            )
+            res = model.generate_content(
+                [prompt, {"mime_type": mime_type, "data": raw_bytes}]
+            )
+            extracted = (getattr(res, "text", None) or "").strip()
+            if not extracted:
+                return []
+            sections = [s.strip() for s in extracted.split("---SECTION---") if s.strip()]
+            return [
+                EvidenceSpan(
+                    span_id=str(uuid.uuid4()),
+                    lecture_id=lecture_id,
+                    hierarchy_level=0,
+                    modality_kind=modality_kind,
+                    content_text=sec_text,
+                    page_no=idx + 1,
+                )
+                for idx, sec_text in enumerate(sections)
+            ]
+        except Exception as exc:
+            logger.warning("Gemini media fallback failed (%s): %s", mime_type, exc)
+            return []
+
     def _get_doc_loader(self) -> Optional[Any]:
         if self._doc_loader is None:
             self._ensure_service1_path()
@@ -728,29 +764,27 @@ class Service1IngestionAdapter:
             self._doc_loader = loader_mod.DocumentLoader(image_output_dir=image_dir)
         return self._doc_loader
 
-    def _get_audio_loader(self) -> Any:
+    def _get_audio_loader(self) -> Optional[Any]:
         if self._audio_loader is None:
             self._ensure_service1_path()
             try:
                 audio_mod = importlib.import_module("src.ingestion.audio_loader")
-            except ImportError as exc:
-                raise MissingDependencyError("whisperx", "audio transcription", exc) from exc
-            except Exception as exc:  # noqa: BLE001
-                raise MissingDependencyError(
-                    "whisperx/torchaudio", "audio transcription", exc
-                ) from exc
+            except Exception as exc:  # noqa: BLE001 - fallback when whisperx/torchaudio absent
+                logger.warning("AudioLoader unavailable (%s); using fallback if configured.", exc)
+                return None
             self._audio_loader = audio_mod.AudioLoader(
                 model_name=_whisper_model_name()
             )
         return self._audio_loader
 
-    def _get_video_loader(self) -> Any:
+    def _get_video_loader(self) -> Optional[Any]:
         if self._video_loader is None:
             self._ensure_service1_path()
             try:
                 video_mod = importlib.import_module("src.ingestion.video_loader")
-            except ImportError as exc:
-                raise MissingDependencyError("opencv-python", "video frame extraction", exc) from exc
+            except Exception as exc:  # noqa: BLE001 - fallback when cv2/whisperx absent
+                logger.warning("VideoLoader unavailable (%s); using fallback if configured.", exc)
+                return None
             self._video_loader = video_mod.VideoLoader(audio_loader=self._get_audio_loader())
         return self._video_loader
 
@@ -940,11 +974,43 @@ class Service1IngestionAdapter:
                 else:
                     spans = self._extract_pptx_fallback_spans(temp_path, lecture_id)
             elif suffix in (".wav", ".mp3", ".m4a", ".ogg", ".flac"):
-                audio_ast = self._get_audio_loader().load_audio(temp_path)
-                spans = self._convert_elements_to_spans(audio_ast.elements, lecture_id)
+                audio_loader = self._get_audio_loader()
+                if audio_loader is not None:
+                    audio_ast = audio_loader.load_audio(temp_path)
+                    spans = self._convert_elements_to_spans(audio_ast.elements, lecture_id)
+                else:
+                    mime_map = {
+                        ".wav": "audio/wav",
+                        ".mp3": "audio/mpeg",
+                        ".m4a": "audio/mp4",
+                        ".ogg": "audio/ogg",
+                        ".flac": "audio/flac",
+                    }
+                    spans = self._extract_media_gemini_fallback(
+                        raw_bytes,
+                        mime_map.get(suffix, "audio/mpeg"),
+                        lecture_id,
+                        "AUDIO",
+                    )
             elif suffix in (".mp4", ".mkv", ".mov", ".avi", ".webm"):
-                video_ast = self._get_video_loader().load_video(temp_path)
-                spans = self._convert_elements_to_spans(video_ast.elements, lecture_id)
+                video_loader = self._get_video_loader()
+                if video_loader is not None:
+                    video_ast = video_loader.load_video(temp_path)
+                    spans = self._convert_elements_to_spans(video_ast.elements, lecture_id)
+                else:
+                    mime_map = {
+                        ".mp4": "video/mp4",
+                        ".mkv": "video/x-matroska",
+                        ".mov": "video/quicktime",
+                        ".avi": "video/x-msvideo",
+                        ".webm": "video/webm",
+                    }
+                    spans = self._extract_media_gemini_fallback(
+                        raw_bytes,
+                        mime_map.get(suffix, "video/mp4"),
+                        lecture_id,
+                        "VIDEO",
+                    )
             else:
                 file_stream.seek(0)
                 if self.fallback_pipeline is None:
@@ -982,8 +1048,41 @@ def _safe_import_module(module_name: str) -> Optional[Any]:
         return None
 
 
+class _FallbackQdrantStore:
+    """Minimal store-backed fallback when qdrant_client is not installed."""
+
+    def __init__(self, parent: "_FallbackMemoryService") -> None:
+        self._parent = parent
+
+    def scroll_all(self, collection_name: str = "") -> List[Any]:
+        items: List[Any] = []
+        store = globals().get("lecture_store") or {}
+        for lid, info in store.items():
+            if not isinstance(info, dict):
+                continue
+            text = str(info.get("full_text") or info.get("text") or info.get("raw_markdown") or "")
+            chunks = [c.strip() for c in re.split(r"\n\s*\n+", text) if c.strip()]
+            if not chunks and text.strip():
+                chunks = [text.strip()]
+            for idx, chunk in enumerate(chunks):
+                items.append({
+                    "id": f"{lid}_{idx}",
+                    "payload": {
+                        "lecture_id": lid,
+                        "course_id": info.get("course_id", "NLP_101"),
+                        "text": chunk,
+                        "content": chunk,
+                    },
+                })
+        return items
+
+
 class _FallbackMemoryService:
     """Lightweight fallback when MemoryService cannot initialize on slim builds."""
+
+    def __init__(self) -> None:
+        self.collection_name = os.getenv("QDRANT_COLLECTION", "academic_lectures_hash_384")
+        self.qdrant = _FallbackQdrantStore(self)
 
     def process_and_index_text(
         self, text: str, lecture_id: str, course_id: str = "NLP_101"
@@ -992,6 +1091,35 @@ class _FallbackMemoryService:
         if not chunks and (text or "").strip():
             chunks = [text.strip()]
         return len(chunks), [], []
+
+    def search(
+        self, query: str, top_k: int = 5, lecture_id: Optional[str] = None, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
+        q_tokens = set(re.findall(r"\w+", (query or "").lower()))
+        store = globals().get("lecture_store") or {}
+        scored: List[tuple[float, Dict[str, Any]]] = []
+        for lid, info in store.items():
+            if lecture_id and str(lid) != str(lecture_id):
+                continue
+            if not isinstance(info, dict):
+                continue
+            text = str(info.get("full_text") or info.get("text") or info.get("raw_markdown") or "")
+            chunks = [c.strip() for c in re.split(r"\n\s*\n+", text) if c.strip()]
+            if not chunks and text.strip():
+                chunks = [text.strip()]
+            for idx, chunk in enumerate(chunks):
+                c_tokens = set(re.findall(r"\w+", chunk.lower()))
+                overlap = float(len(q_tokens & c_tokens)) if q_tokens else 1.0
+                scored.append((overlap, {
+                    "id": f"{lid}_{idx}",
+                    "score": overlap,
+                    "text": chunk,
+                    "content": chunk,
+                    "lecture_id": lid,
+                    "course_id": info.get("course_id", "NLP_101"),
+                }))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [item for _, item in scored[:top_k]]
 
 
 ingestion_mod = _safe_import_module("services.1_ingestion_pipeline.pipeline")
