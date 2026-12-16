@@ -1048,14 +1048,36 @@ def _safe_import_module(module_name: str) -> Optional[Any]:
         return None
 
 
+class _FallbackPoint:
+    """Minimal point wrapper supporting both attribute (.payload) and dict access."""
+
+    def __init__(self, point_id: str, payload: Dict[str, Any]) -> None:
+        self.id = point_id
+        self.payload = payload
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "id":
+            return self.id
+        if key == "payload":
+            return self.payload
+        return self.payload.get(key, default)
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "id":
+            return self.id
+        if key == "payload":
+            return self.payload
+        return self.payload[key]
+
+
 class _FallbackQdrantStore:
     """Minimal store-backed fallback when qdrant_client is not installed."""
 
     def __init__(self, parent: "_FallbackMemoryService") -> None:
         self._parent = parent
 
-    def scroll_all(self, collection_name: str = "") -> List[Any]:
-        items: List[Any] = []
+    def scroll_all(self, collection_name: str = "") -> List[_FallbackPoint]:
+        items: List[_FallbackPoint] = []
         store = globals().get("lecture_store") or {}
         for lid, info in store.items():
             if not isinstance(info, dict):
@@ -1065,15 +1087,17 @@ class _FallbackQdrantStore:
             if not chunks and text.strip():
                 chunks = [text.strip()]
             for idx, chunk in enumerate(chunks):
-                items.append({
-                    "id": f"{lid}_{idx}",
-                    "payload": {
-                        "lecture_id": lid,
-                        "course_id": info.get("course_id", "NLP_101"),
-                        "text": chunk,
-                        "content": chunk,
-                    },
-                })
+                items.append(
+                    _FallbackPoint(
+                        point_id=f"{lid}_{idx}",
+                        payload={
+                            "lecture_id": lid,
+                            "course_id": info.get("course_id", "NLP_101"),
+                            "text": chunk,
+                            "content": chunk,
+                        },
+                    )
+                )
         return items
 
 
