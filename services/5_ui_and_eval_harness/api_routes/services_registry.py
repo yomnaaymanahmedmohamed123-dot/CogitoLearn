@@ -266,12 +266,16 @@ class UnifiedLLMAdapter:
         self.base_url = os.getenv("LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         self.groq_model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
         self.gemini_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        offline_mod = importlib.import_module(
-            "services.3_router_and_verifier.llm_adapters.offline_adapter"
-        )
-        self._offline = offline_mod.OfflineLLMAdapter()
+        try:
+            offline_mod = importlib.import_module(
+                "services.3_router_and_verifier.llm_adapters.offline_adapter"
+            )
+            self._offline = offline_mod.OfflineLLMAdapter()
+        except Exception as exc:  # noqa: BLE001 - fallback when offline adapter module is absent
+            logger.warning("Offline LLM adapter unavailable (%s); using minimal fallback.", exc)
+            self._offline = None
         self._disabled_reason: Optional[str] = None
-
+        
     AUTH_ERROR_MARKERS = (
         "api key not valid",
         "api_key_invalid",
@@ -296,13 +300,15 @@ class UnifiedLLMAdapter:
         return any(marker in text for marker in self.AUTH_ERROR_MARKERS)
 
     def _offline_answer(self, prompt: str, system: str, temperature: float, max_tokens: int) -> str:
+        if self._offline is None:
+          return (prompt or "")[:500]
         return self._offline.call_llm(
             prompt,
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
-        )
-
+            )
+            
     def provider(self) -> str:
         if self._disabled_reason:
             return "offline"
@@ -435,7 +441,7 @@ class UnifiedLLMAdapter:
                     "GROQ_API_KEY for real generation, or STRICT_PROVIDER=1 to fail instead."
                 )
                 _offline_warned.append(True)
-            return self._offline.call_llm(
+            return self._offline_answer(
                 prompt,
                 system=system,
                 temperature=temperature,
