@@ -1049,7 +1049,7 @@ def _safe_import_module(module_name: str) -> Optional[Any]:
 
 
 class _FallbackPoint:
-    """Minimal point wrapper supporting both attribute (.payload) and dict access."""
+    """Minimal point wrapper supporting attribute and dict access safely."""
 
     def __init__(self, point_id: str, payload: Dict[str, Any]) -> None:
         self.id = point_id
@@ -1060,15 +1060,15 @@ class _FallbackPoint:
             return self.id
         if key == "payload":
             return self.payload
-        return self.payload.get(key, default)
+        if isinstance(self.payload, dict):
+            return self.payload.get(key, default)
+        return default
 
     def __getitem__(self, key: str) -> Any:
-        if key == "id":
-            return self.id
-        if key == "payload":
-            return self.payload
-        return self.payload[key]
-
+        val = self.get(key, None)
+        if val is None and key not in ("id", "payload"):
+            raise KeyError(key)
+        return val
 
 class _FallbackQdrantStore:
     """Minimal store-backed fallback when qdrant_client is not installed."""
