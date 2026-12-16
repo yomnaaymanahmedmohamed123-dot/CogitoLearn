@@ -300,15 +300,20 @@ class UnifiedLLMAdapter:
         return any(marker in text for marker in self.AUTH_ERROR_MARKERS)
 
     def _offline_answer(self, prompt: str, system: str, temperature: float, max_tokens: int) -> str:
-        if self._offline is None:
-            return (prompt or "")[:500]
-        return self._offline.call_llm(
-            prompt,
-            system=system,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
+      if self._offline is not None:
+          return self._offline.call_llm(
+              prompt,
+              system=system,
+              temperature=temperature,
+              max_tokens=max_tokens,
+          )
+      lines = [ln.strip() for ln in (prompt or "").splitlines() if ln.strip()]
+      if not lines:
+          return "No lecture content available."
+      body = "\n".join(f"- {ln}" for ln in lines[:12])
+      return f"Lecture Summary (Offline Extractive Mode):\n{body}"[: max(300, max_tokens * 4)]
 
+    
     def provider(self) -> str:
         if self._disabled_reason:
             return "offline"
@@ -335,29 +340,30 @@ class UnifiedLLMAdapter:
         )
 
     def _resolve_provider(self) -> tuple[str, str]:
-        preferred = os.getenv("LLM_PROVIDER", "").strip().lower()
-        gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        groq_key = (
-            os.getenv("GROQ_API_KEY")
-            or os.getenv("LLM_API_KEY")
-            or os.getenv("OPENAI_API_KEY")
-            or ""
-        )
+      preferred = os.getenv("LLM_PROVIDER", "").strip().lower()
+      gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+      groq_key = (
+          os.getenv("GROQ_API_KEY")
+          or os.getenv("LLM_API_KEY")
+          or os.getenv("OPENAI_API_KEY")
+          or ""
+      )
 
-        if preferred == "gemini" and gemini_key:
-            return "gemini", gemini_key
-        if preferred in ("groq", "openai") and groq_key:
-            return "openai_compat", groq_key
+      if preferred == "gemini" and gemini_key and genai is not None:
+          return "gemini", gemini_key
+      if preferred in ("groq", "openai") and groq_key:
+          return "openai_compat", groq_key
 
-        if gemini_key:
-            return "gemini", gemini_key
-        if groq_key:
-            return "openai_compat", groq_key
+      if groq_key and (genai is None or preferred != "gemini"):
+          return "openai_compat", groq_key
+      if gemini_key and genai is not None:
+          return "gemini", gemini_key
+      if groq_key:
+          return "openai_compat", groq_key
 
-        raise MissingAPIKeyError(
-            "No LLM API key configured. Set GEMINI_API_KEY (or GOOGLE_API_KEY) or GROQ_API_KEY "
-            "in a .env file at the project root or in your environment variables."
-        )
+      raise MissingAPIKeyError(
+          "No usable LLM provider/key available on this build."
+      )
 
     def _call_gemini(
         self, api_key: str, prompt: str, system: str, temperature: float, max_tokens: int
@@ -1049,7 +1055,7 @@ def _safe_import_module(module_name: str) -> Optional[Any]:
 
 
 class _FallbackPoint:
-    """Minimal point wrapper supporting attribute and dict access safely."""
+    """Minimal point wrapper supporting both attribute (.payload) and dict access."""
 
     def __init__(self, point_id: str, payload: Dict[str, Any]) -> None:
         self.id = point_id
@@ -1060,15 +1066,15 @@ class _FallbackPoint:
             return self.id
         if key == "payload":
             return self.payload
-        if isinstance(self.payload, dict):
-            return self.payload.get(key, default)
-        return default
+        return self.payload.get(key, default)
 
     def __getitem__(self, key: str) -> Any:
-        val = self.get(key, None)
-        if val is None and key not in ("id", "payload"):
-            raise KeyError(key)
-        return val
+        if key == "id":
+            return self.id
+        if key == "payload":
+            return self.payload
+        return self.payload[key]
+
 
 class _FallbackQdrantStore:
     """Minimal store-backed fallback when qdrant_client is not installed."""
