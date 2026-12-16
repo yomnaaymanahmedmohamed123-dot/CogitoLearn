@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 from collections import defaultdict
 import importlib
 import json
@@ -15,8 +15,11 @@ from typing import Any, BinaryIO, Dict, List, Optional, Union
 
 import numpy as np
 import requests
-import torch
-
+try:
+    import torch
+except ImportError:
+    torch = None
+    
 try:
     from dotenv import load_dotenv
 except ImportError:
