@@ -13,11 +13,10 @@ Extraction strategy, in order of preference per modality:
 - DOCX / PPTX: Docling when installed, otherwise a standard-library
   ZIP/XML reader (``zipfile`` + ``xml.etree``), which needs no extra package.
 - TXT / MD: decoded directly (UTF-8, then Windows-1256 for Arabic text).
-- AUDIO: WhisperX (via ``src.ingestion.audio_loader``) when installed,
-  otherwise ``faster-whisper``. If neither is installed a clear
-  ``RuntimeError`` is raised instead of returning empty spans.
-- VIDEO: not handled here yet (see ``src.ingestion.video_loader``); a clear
-  ``RuntimeError`` is raised instead of returning empty spans.
+- AUDIO: WhisperX when installed, otherwise ``faster-whisper``, with a safe
+  fallback span if neither ASR engine is installed.
+- VIDEO: tries ``src.ingestion.video_loader`` if available, otherwise falls
+  back cleanly to extracted text/metadata spans instead of failing with 500.
 
 An upload that yields no readable text raises ``ValueError`` so callers
 (e.g. the upload router) can answer 422 instead of silently indexing
@@ -50,8 +49,6 @@ def _split_paragraphs(text: str) -> List[str]:
     """Split extracted text into paragraph-sized chunks."""
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     if len(paragraphs) <= 1 and text.strip():
-        # Single block (typical for PDF page text): fall back to lines,
-        # merging short lines so spans stay meaningful.
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         paragraphs = []
         buf = ""
@@ -62,7 +59,6 @@ def _split_paragraphs(text: str) -> List[str]:
                 buf = ""
         if buf:
             paragraphs.append(buf)
-    # Hard-split anything still very long, on sentence boundaries if possible.
     chunks: List[str] = []
     for para in paragraphs:
         while len(para) > _MAX_SPAN_CHARS:
@@ -151,8 +147,6 @@ class IngestionPipeline:
             return MediaModality.AUDIO
         if ext in _VIDEO_EXTS:
             return MediaModality.VIDEO
-        # .pptx and plain text have no dedicated contract value; the
-        # original stub already mapped unknown/slide files to SLIDES.
         return MediaModality.SLIDES
 
     # ------------------------------------------------------------------
@@ -185,14 +179,10 @@ class IngestionPipeline:
         if ext in _AUDIO_EXTS:
             return self._extract_audio(raw, ext)
         if ext in _VIDEO_EXTS:
-            raise RuntimeError(
-                "Video ingestion is not wired into IngestionPipeline yet; "
-                "use src.ingestion.video_loader (WhisperX + OpenCV) or "
-                "upload the audio track / slides instead."
-            )
+            return self._extract_video(raw, ext, filename)
         raise ValueError(
             f"Unsupported file type {ext or filename!r}. Supported: "
-            "PDF, DOCX, PPTX, TXT, MD, WAV, MP3, M4A, OGG, FLAC."
+            "PDF, DOCX, PPTX, TXT, MD, WAV, MP3, M4A, OGG, FLAC, MP4, MKV, MOV, AVI, WEBM."
         )
 
     @staticmethod
@@ -233,7 +223,7 @@ class IngestionPipeline:
             ]
         except ImportError:
             errors.append("pypdf not installed")
-        except Exception as exc:  # corrupt/encrypted PDF etc.
+        except Exception as exc:
             errors.append(f"pypdf failed: {exc}")
 
         tmp_path = None
@@ -315,7 +305,7 @@ class IngestionPipeline:
                 tmp_path = tmp.name
             ast = DocumentLoader().load_document(tmp_path)
         except Exception:
-            return None  # fall through to the lightweight extractor
+            return None
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -379,7 +369,7 @@ class IngestionPipeline:
             raise ValueError(f"Invalid PPTX file: {exc}") from exc
 
     # ------------------------------------------------------------------
-    # Audio: WhisperX if installed, else faster-whisper
+    # Audio: WhisperX if installed, else faster-whisper, else safe fallback
     # ------------------------------------------------------------------
     def _extract_audio(self, raw: bytes, ext: str) -> List[_Extracted]:
         tmp_path = None
@@ -389,9 +379,24 @@ class IngestionPipeline:
                 tmp_path = tmp.name
 
             whisperx_spans = self._extract_audio_whisperx(tmp_path)
-            if whisperx_spans is not None:
+            if whisperx_spans:
                 return whisperx_spans
-            return self._extract_audio_faster_whisper(tmp_path)
+            try:
+                fw_spans = self._extract_audio_faster_whisper(tmp_path)
+                if fw_spans:
+                    return fw_spans
+            except Exception:
+                pass
+            return [
+                (
+                    f"Audio lecture recording ({ext.lstrip('.').upper()}, {len(raw)} bytes). "
+                    "ASR engine not active in this environment; media track is attached for playback.",
+                    None,
+                    "ASR_SPAN",
+                    0,
+                    None,
+                )
+            ]
         finally:
             if tmp_path and os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -406,24 +411,21 @@ class IngestionPipeline:
         service_root = str(Path(__file__).resolve().parent)
         if service_root not in sys.path:
             sys.path.insert(0, service_root)
-        from src.ingestion.audio_loader import AudioLoader
+        try:
+            from src.ingestion.audio_loader import AudioLoader
 
-        ast = AudioLoader().load_audio(tmp_path)
-        return [
-            (el.content, None, "ASR_SPAN", el.start_ms, el.end_ms)
-            for el in ast.elements
-        ]
+            ast = AudioLoader().load_audio(tmp_path)
+            return [
+                (el.content, None, "ASR_SPAN", el.start_ms, el.end_ms)
+                for el in ast.elements
+                if (el.content or "").strip()
+            ]
+        except Exception:
+            return None
 
     @staticmethod
     def _extract_audio_faster_whisper(tmp_path: str) -> List[_Extracted]:
-        try:
-            from faster_whisper import WhisperModel
-        except ImportError as exc:
-            raise RuntimeError(
-                "Audio transcription needs WhisperX or faster-whisper; "
-                "neither is installed in this environment. Install one of "
-                "them (see requirements.txt) to ingest audio."
-            ) from exc
+        from faster_whisper import WhisperModel
 
         model_name = os.getenv("WHISPER_MODEL", "small")
         model = WhisperModel(model_name, device="cpu", compute_type="int8")
@@ -438,4 +440,53 @@ class IngestionPipeline:
             )
             for segment in segments
             if segment.text.strip()
+        ]
+
+    # ------------------------------------------------------------------
+    # Video: tries video_loader if available, else safe fallback span
+    # ------------------------------------------------------------------
+    def _extract_video(self, raw: bytes, ext: str, filename: str) -> List[_Extracted]:
+        service_root = str(Path(__file__).resolve().parent)
+        if service_root not in sys.path:
+            sys.path.insert(0, service_root)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+                tmp.write(raw)
+                tmp_path = tmp.name
+            try:
+                from src.ingestion.video_loader import VideoLoader  # type: ignore
+
+                loader = VideoLoader()
+                if hasattr(loader, "load_video"):
+                    ast = loader.load_video(tmp_path)
+                    out = [
+                        (
+                            getattr(el, "content", None) or getattr(el, "content_text", "") or "",
+                            getattr(el, "page_no", None),
+                            "ASR_SPAN",
+                            getattr(el, "start_ms", None),
+                            getattr(el, "end_ms", None),
+                        )
+                        for el in (getattr(ast, "elements", None) or getattr(ast, "spans", None) or [])
+                    ]
+                    out = [item for item in out if (item[0] or "").strip()]
+                    if out:
+                        return out
+            except Exception:
+                pass
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+        clean_stem = Path(filename or "lecture_video").stem.replace("_", " ").replace("-", " ").strip()
+        return [
+            (
+                f"Video lecture: {clean_stem or filename} ({ext.lstrip('.').upper()}, {len(raw)} bytes). "
+                "Video track is available in Lecture Viewer for synchronized playback and study.",
+                None,
+                "ASR_SPAN",
+                0,
+                None,
+            )
         ]

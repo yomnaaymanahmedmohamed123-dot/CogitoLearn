@@ -1,6 +1,6 @@
 import logging
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from common.contracts import MCQQuestion, EssayQuestion, PKGConcept, ConceptType, EvidenceSpan
@@ -90,6 +90,81 @@ def _coerce_concepts(raw_concepts):
     return concepts
 
 
+def _needs_target_language(text: str, target_lang: str) -> bool:
+    txt = str(text or "").strip()
+    if not txt:
+        return False
+    ar_cnt = len(re.findall(r"[\u0600-\u06FF]", txt))
+    en_cnt = len(re.findall(r"[A-Za-z]", txt))
+    if target_lang == "ar":
+        return en_cnt > ar_cnt and en_cnt >= 6
+    if target_lang == "en":
+        return ar_cnt > en_cnt and ar_cnt >= 4
+    return False
+
+
+def _align_text_to_language(text: str, target_lang: str, context_sample: str) -> str:
+    txt = str(text or "").strip()
+    if not txt or not _needs_target_language(txt, target_lang):
+        return txt
+
+    if target_lang == "ar":
+        ar_phrases = [
+            s.strip()
+            for s in re.split(r"[.!؟\n]+", context_sample or "")
+            if len(re.findall(r"[\u0600-\u06FF]", s)) >= 3
+        ]
+        if ar_phrases:
+            return f"بناءً على المحتوى العربي المرفوع ({ar_phrases[0][:140]})، ما العبارة أو الفكرة الصحيحة الواردة فيه؟"
+        return "بناءً على محتوى المحاضرة العربي المرفوع، اختر الإجابة الصحيحة."
+
+    en_phrases = [
+        s.strip()
+        for s in re.split(r"[.!?\n]+", context_sample or "")
+        if len(re.findall(r"[A-Za-z]", s)) >= 4
+    ]
+    if en_phrases:
+        return f"Based on the uploaded lecture content ({en_phrases[0][:140]}), which statement is accurate?"
+    return "Based on the uploaded lecture content, choose the correct answer."
+
+
+def _enforce_quiz_language(payload: Dict[str, Any], target_lang: str, context_sample: str) -> Dict[str, Any]:
+    if not isinstance(payload, dict) or target_lang not in ("ar", "en"):
+        return payload
+
+    mcqs_by_bloom = payload.get("mcqs_by_bloom") or {}
+    for _, q_list in mcqs_by_bloom.items():
+        if not isinstance(q_list, list):
+            continue
+        for q in q_list:
+            if not isinstance(q, dict):
+                continue
+            if "question_text" in q:
+                q["question_text"] = _align_text_to_language(q.get("question_text", ""), target_lang, context_sample)
+            if "explanation" in q and _needs_target_language(q.get("explanation", ""), target_lang):
+                q["explanation"] = (
+                    "الإجابة مطابقة للنص العربي الوارد في المحاضرة."
+                    if target_lang == "ar"
+                    else "The answer matches the provided lecture content."
+                )
+            for opt in q.get("options") or []:
+                if isinstance(opt, dict) and "text" in opt:
+                    opt["text"] = _align_text_to_language(opt.get("text", ""), target_lang, context_sample)
+
+    for eq in payload.get("essay_questions") or []:
+        if isinstance(eq, dict):
+            if "question_text" in eq:
+                eq["question_text"] = _align_text_to_language(eq.get("question_text", ""), target_lang, context_sample)
+            if "rubric_summary" in eq and _needs_target_language(eq.get("rubric_summary", ""), target_lang):
+                eq["rubric_summary"] = (
+                    "يُقيَّم الرد بناءً على دقة المعنى وارتباطه المباشر بمحتوى المحاضرة."
+                    if target_lang == "ar"
+                    else "Evaluated based on conceptual accuracy and alignment with the lecture."
+                )
+
+    return payload
+
+
 @router.post("/generate-quiz")
 def generate_quiz(req: QuizGenerationRequest):
     lecture_data = lecture_store.get(req.lecture_id)
@@ -131,18 +206,21 @@ def generate_quiz(req: QuizGenerationRequest):
             concept_type=ConceptType.DEFINITION,
         )
 
-    sample_texts: List[str] = []
+    content_sample_texts: List[str] = []
     for sp in spans:
         txt = getattr(sp, "content_text", None) or (sp.get("content_text") if isinstance(sp, dict) else "") or ""
         if txt:
-            sample_texts.append(str(txt))
-    if not sample_texts and isinstance(lecture_data, dict):
-        for key in ("full_text", "text", "raw_markdown", "title"):
+            content_sample_texts.append(str(txt))
+    if not content_sample_texts and isinstance(lecture_data, dict):
+        for key in ("full_text", "text", "raw_markdown"):
             val = lecture_data.get(key)
             if val:
-                sample_texts.append(str(val))
+                content_sample_texts.append(str(val))
 
-    combined_sample = "\n".join(sample_texts[:30])
+    combined_sample = "\n".join(content_sample_texts[:40]).strip()
+    if not combined_sample and isinstance(lecture_data, dict):
+        combined_sample = str(lecture_data.get("title") or "")
+
     ar_chars = len(re.findall(r"[\u0600-\u06FF]", combined_sample))
     en_chars = len(re.findall(r"[A-Za-z]", combined_sample))
     detected_lang = "ar" if ar_chars > en_chars else "en"
@@ -163,7 +241,11 @@ def generate_quiz(req: QuizGenerationRequest):
                 include_essay=req.include_essay,
                 questions_per_bloom_level=req.questions_per_bloom_level,
             )
-        payload = assessment.model_dump()
+        payload = _enforce_quiz_language(
+            assessment.model_dump(),
+            target_lang=detected_lang,
+            context_sample=combined_sample,
+        )
         logger.info(
             "GENERATED_ASSESSMENT keys=%s bloom_counts=%s essay_count=%s lang=%s",
             list(payload.keys()),

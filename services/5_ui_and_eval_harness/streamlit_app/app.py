@@ -456,21 +456,20 @@ with st.sidebar:
                 st.session_state["shuffled_options"] = {}
 
                 st.success("Lecture indexed successfully.")
-                _record_ws(
-                    "lectures",
-                    {
-                        "filename": uploaded_file.name,
-                        "title": lec_resp.get("title") or uploaded_file.name,
-                        "course_id": course_id,
-                        "student_id": student_id,
-                        "lecture_id": lec_resp.get("lecture_id", ""),
-                        "modality": lec_resp.get("modality", ""),
-                        "chunks": lec_resp.get("indexed_chunks", 0),
-                        "concepts": lec_resp.get("concepts", []),
-                        "spans": spans_list,
-                        "preview": preview_txt[:3000],
-                    },
-                )
+                lec_record = {
+                    "filename": uploaded_file.name,
+                    "title": lec_resp.get("title") or uploaded_file.name,
+                    "course_id": course_id,
+                    "student_id": student_id,
+                    "lecture_id": lec_resp.get("lecture_id", ""),
+                    "modality": lec_resp.get("modality", ""),
+                    "chunks": lec_resp.get("indexed_chunks", 0),
+                    "concepts": lec_resp.get("concepts", []),
+                    "spans": spans_list,
+                    "preview": preview_txt[:3000],
+                }
+                _record_ws("lectures", lec_record)
+                st.session_state["_active_ws_key"] = ""
             except Exception as exc:
                 st.error(f"Ingestion failed: {exc}")
 
@@ -1093,6 +1092,17 @@ with tab_dashboard:
         saved_quizzes = list(ws_now.get("quizzes") or [])
         saved_chats = list(ws_now.get("chat_history") or [])
 
+        def _matches_selected_lecture(item: dict, lec_id: str, lec_name: str) -> bool:
+            if not isinstance(item, dict):
+                return False
+            item_id = str(item.get("lecture_id") or "").strip()
+            item_name = fix_arabic_encoding(str(item.get("filename") or item.get("title") or "")).strip()
+            if lec_id and item_id and item_id == lec_id:
+                return True
+            if lec_name and item_name and item_name == lec_name:
+                return True
+            return False
+
         if saved_lecs:
             lec_titles = [
                 f"{i + 1}. {fix_arabic_encoding(str(l.get('filename') or l.get('title') or 'Lecture'))} (chunks: {l.get('chunks', 0)})"
@@ -1105,8 +1115,8 @@ with tab_dashboard:
                 key="saved_lec_selector",
             )
             chosen_lec = saved_lecs[selected_idx]
-            lec_id_sel = str(chosen_lec.get("lecture_id") or "")
-            lec_name_sel = fix_arabic_encoding(str(chosen_lec.get("filename") or chosen_lec.get("title") or "Lecture"))
+            lec_id_sel = str(chosen_lec.get("lecture_id") or "").strip()
+            lec_name_sel = fix_arabic_encoding(str(chosen_lec.get("filename") or chosen_lec.get("title") or "Lecture")).strip()
 
             if st.button("Open Lecture & Restore Session", type="primary", key="btn_open_saved_lec"):
                 st.session_state["lecture_id"] = lec_id_sel
@@ -1123,9 +1133,7 @@ with tab_dashboard:
                     "spans": chosen_lec.get("spans") or [],
                 }
                 matched_q_for_restore = [
-                    q for q in saved_quizzes
-                    if (lec_id_sel and q.get("lecture_id") == lec_id_sel)
-                    or (lec_name_sel and q.get("filename") == lec_name_sel)
+                    q for q in saved_quizzes if _matches_selected_lecture(q, lec_id_sel, lec_name_sel)
                 ]
                 if matched_q_for_restore and isinstance(matched_q_for_restore[-1].get("package"), dict):
                     st.session_state.assessment = matched_q_for_restore[-1]["package"]
@@ -1146,23 +1154,19 @@ with tab_dashboard:
 
             with sub_summary:
                 matched_sums = [
-                    s for s in saved_sums
-                    if (lec_id_sel and s.get("lecture_id") == lec_id_sel)
-                    or (lec_name_sel and s.get("filename") == lec_name_sel)
-                ] or saved_sums
+                    s for s in saved_sums if _matches_selected_lecture(s, lec_id_sel, lec_name_sel)
+                ]
                 if matched_sums:
                     for s_i, s_item in enumerate(matched_sums, 1):
                         with st.expander(f"Summary #{s_i} ({lec_name_sel})", expanded=(s_i == len(matched_sums))):
                             st.markdown(fix_arabic_encoding(s_item.get("content") if isinstance(s_item, dict) else str(s_item)))
                 else:
-                    st.info("No summaries saved yet. Generate a summary in 'AI Tutor & Summary'.")
+                    st.info(f"No summaries saved yet for '{lec_name_sel}'. Generate a summary in 'AI Tutor & Summary'.")
 
             with sub_quiz:
                 matched_quizzes = [
-                    q for q in saved_quizzes
-                    if (lec_id_sel and q.get("lecture_id") == lec_id_sel)
-                    or (lec_name_sel and q.get("filename") == lec_name_sel)
-                ] or saved_quizzes
+                    q for q in saved_quizzes if _matches_selected_lecture(q, lec_id_sel, lec_name_sel)
+                ]
 
                 def _norm_letter(val: str, q_opts: list | None = None) -> tuple[str, str]:
                     v = str(val or "").strip()
@@ -1191,7 +1195,13 @@ with tab_dashboard:
                 if matched_quizzes:
                     for q_i, q_item in enumerate(matched_quizzes, 1):
                         pkg_obj = (q_item.get("package") if isinstance(q_item, dict) else {}) or {}
-                        c_lbl = fix_arabic_encoding(str(q_item.get("concept") or pkg_obj.get("concept_name_en") or f"Quiz #{q_i}"))
+                        raw_c = (
+                            q_item.get("concept")
+                            or pkg_obj.get("concept_name_ar")
+                            or pkg_obj.get("concept_name_en")
+                            or f"Quiz #{q_i}"
+                        )
+                        c_lbl = fix_arabic_encoding(str(raw_c))
                         with st.expander(f"Quiz Pack #{q_i} — {c_lbl}", expanded=(q_i == len(matched_quizzes))):
                             if st.button("Load This Quiz into Adaptive Assessment", key=f"load_q_{selected_idx}_{q_i}"):
                                 st.session_state.assessment = pkg_obj

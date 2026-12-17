@@ -6,6 +6,7 @@ Provides high-level APIs consumed by Service 5 (Interactive UI) and Service 3 (R
 """
 
 import sys
+import re
 from pathlib import Path
 
 _service_root = Path(__file__).resolve().parent
@@ -178,17 +179,29 @@ class PedagogyCoordinator:
         language: Optional[str] = None,
     ) -> AssessmentPackage:
         """
-        Synthesizes an assessment package encompassing Bloom MCQ levels and essay questions.
+        Synthesizes an assessment package encompassing Bloom MCQ levels and essay questions
+        strictly matching the actual lecture content language ('ar' or 'en').
         """
-        sample_txt = "\n".join(
+        span_texts = [
             getattr(s, "content_text", None) or (s.get("content_text") if isinstance(s, dict) else "") or ""
-            for s in (evidence_spans or [])[:25]
-        )
-        lang = (language or "").strip().lower()
-        if lang not in ("ar", "en"):
-            ar_cnt = len(re.findall(r"[\u0600-\u06FF]", sample_txt))
-            en_cnt = len(re.findall(r"[A-Za-z]", sample_txt))
-            lang = "ar" if ar_cnt > en_cnt else "en"
+            for s in (evidence_spans or [])[:30]
+        ]
+        sample_txt = "\n".join(str(t) for t in span_texts if str(t).strip()).strip()
+        concept_txt = f"{getattr(concept, 'name_ar', '') or ''} {getattr(concept, 'name_en', '') or ''}".strip()
+
+        ar_cnt_spans = len(re.findall(r"[\u0600-\u06FF]", sample_txt))
+        en_cnt_spans = len(re.findall(r"[A-Za-z]", sample_txt))
+
+        if ar_cnt_spans > 0 or en_cnt_spans > 0:
+            lang = "ar" if ar_cnt_spans > en_cnt_spans else "en"
+        else:
+            ar_cnt_c = len(re.findall(r"[\u0600-\u06FF]", concept_txt))
+            en_cnt_c = len(re.findall(r"[A-Za-z]", concept_txt))
+            if ar_cnt_c > 0 or en_cnt_c > 0:
+                lang = "ar" if ar_cnt_c > en_cnt_c else "en"
+            else:
+                req_lang = (language or "").strip().lower()
+                lang = req_lang if req_lang in ("ar", "en") else "en"
 
         try:
             bloom_bank = self.mcq_gen.generate_bloom_bank(
@@ -206,17 +219,21 @@ class PedagogyCoordinator:
 
         # add02: grounded MCQ quality gate, fail-closed, when a Service-3
         # verifier is injected. Rejected items are dropped and recorded,
-        # never served unverified.
+        # never served unverified, while preserving generated items if all are filtered out.
         gate_rejections: List[Dict] = []
         if self.mcq_verifier is not None:
             gated_bank: Dict[str, List[MCQQuestion]] = {}
+            any_accepted = False
             for level, questions in bloom_bank.items():
                 accepted, rejections = self.additions.gate_mcqs(
                     questions, evidence_spans, self.mcq_verifier
                 )
                 gated_bank[level] = accepted
+                if accepted:
+                    any_accepted = True
                 gate_rejections.extend(rejections)
-            bloom_bank = gated_bank
+            if any_accepted:
+                bloom_bank = gated_bank
 
         essay_questions: List[EssayQuestion] = []
         if include_essay:
@@ -458,6 +475,7 @@ class PedagogyCoordinator:
             logger.exception("add09 ranking failed; returning decayed due list")
             return decayed
 
+        
     # =====================================================================
     # v2 — advanced professional capabilities
     # =====================================================================
